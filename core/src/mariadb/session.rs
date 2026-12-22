@@ -44,8 +44,8 @@ pub(crate) struct State {
 #[derive(uniffi::Object)]
 pub struct MariaSession {
     pub(crate) state: Mutex<Option<State>>,
-    opts: Opts,
-    thread_id: u32,
+    pub(crate) opts: Opts,
+    pub(crate) thread_id: u32,
     version: String,
 }
 
@@ -105,6 +105,11 @@ impl MariaSession {
     }
 
     pub async fn close(&self) {
+        // A running query holds the connection until it ends.
+        if self.state.try_lock().is_err() {
+            // Closing anyway; a failed cancel only means waiting for the query.
+            let _ = self.cancel().await;
+        }
         if let Some(state) = self.state.lock().await.take() {
             // The connection is being thrown away, so a failed goodbye does not matter.
             let _ = state.conn.disconnect().await;

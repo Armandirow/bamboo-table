@@ -1,0 +1,185 @@
+use std::sync::Arc;
+use std::time::Instant;
+
+use mysql_async::prelude::Queryable;
+use mysql_async::{Conn, Row};
+use tokio::time::timeout;
+
+use super::session::{MariaSession, QUERY_TIMEOUT, closed, session_error};
+use super::statements::split_statements;
+use super::value::{Cell, ResultColumn, cell, column};
+use crate::CoreError;
+
+const ROW_CAP: usize = 10_000;
+pub(crate) const PAGE_SIZE: u64 = 500;
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum Access {
+    ReadOnly,
+    ReadWrite,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Sort {
+    pub column: String,
+    pub descending: bool,
+}
+
+/// A finished result, held in the core and read in pages.
+#[derive(uniffi::Object)]
+pub struct ResultSet {
+    pub(crate) columns: Vec<ResultColumn>,
+    rows: Vec<Vec<Cell>>,
+    capped: bool,
+    affected_rows: u64,
+    elapsed_ms: u64,
+}
+
+#[uniffi::export]
+impl ResultSet {
+    pub fn columns(&self) -> Vec<ResultColumn> {
+        self.columns.clone()
+    }
+
+    pub fn row_count(&self) -> u64 {
+        self.rows.len() as u64
+    }
+
+    pub fn rows(&self, offset: u64, limit: u64) -> Vec<Vec<Cell>> {
+        self.rows.iter().skip(offset as usize).take(limit as usize).cloned().collect()
+    }
+
+    /// True when rows past the limit were thrown away.
+    pub fn capped(&self) -> bool {
+        self.capped
+    }
+
+    pub fn affected_rows(&self) -> u64 {
+        self.affected_rows
+    }
+
+    pub fn elapsed_ms(&self) -> u64 {
+        self.elapsed_ms
+    }
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl MariaSession {
+    /// Runs exactly one statement.
+    pub async fn run(&self, sql: String, access: Access) -> Result<Arc<ResultSet>, CoreError> {
+        single_statement(&sql)?;
+        let mut state = self.state.lock().await;
+        let conn = &mut state.as_mut().ok_or_else(closed)?.conn;
+        match access {
+            Access::ReadWrite => collect(conn, &sql).await,
+            Access::ReadOnly => read_only(conn, &sql).await,
+        }
+    }
+
+    /// One page of a table. `filter` is what would follow `WHERE`.
+    pub async fn browse(
+        &self,
+        database: String,
+        table: String,
+        filter: Option<String>,
+        sort: Option<Sort>,
+        offset: u64,
+    ) -> Result<Arc<ResultSet>, CoreError> {
+        // Ordering by the primary key as well keeps pages from overlapping.
+        let keys: Vec<String> = self
+            .catalogue(
+                "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
+                 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' ORDER BY SEQ_IN_INDEX",
+                (&database, &table),
+            )
+            .await?;
+        let mut sql = format!("SELECT * FROM {}.{}", quote(&database), quote(&table));
+        if let Some(filter) = filter.filter(|f| !f.trim().is_empty()) {
+            // The newlines keep a trailing comment from swallowing the rest.
+            sql.push_str(&format!(" WHERE (\n{filter}\n)"));
+        }
+        let mut order: Vec<String> = sort
+            .iter()
+            .map(|s| format!("{} {}", quote(&s.column), if s.descending { "DESC" } else { "ASC" }))
+            .collect();
+        order.extend(keys.iter().filter(|k| sort.as_ref().is_none_or(|s| s.column != **k)).map(|k| quote(k)));
+        if !order.is_empty() {
+            sql.push_str(&format!(" ORDER BY {}", order.join(", ")));
+        }
+        sql.push_str(&format!(" LIMIT {PAGE_SIZE} OFFSET {offset}"));
+        single_statement(&sql)?;
+
+        let mut state = self.state.lock().await;
+        let conn = &mut state.as_mut().ok_or_else(closed)?.conn;
+        // The server refuses to prepare more than one statement: a second guard on the filter.
+        let prepared = timeout(QUERY_TIMEOUT, conn.prep(sql.as_str()))
+            .await
+            .map_err(|_| CoreError::Timeout)?
+            .map_err(session_error)?;
+        conn.close(prepared).await.map_err(session_error)?;
+        read_only(conn, &sql).await
+    }
+
+    /// Stops the statement that is running, if any.
+    pub async fn cancel(&self) -> Result<(), CoreError> {
+        let kill = async {
+            let mut other = Conn::new(self.opts.clone()).await?;
+            other.query_drop(format!("KILL QUERY {}", self.thread_id)).await?;
+            other.disconnect().await
+        };
+        timeout(QUERY_TIMEOUT, kill)
+            .await
+            .map_err(|_| CoreError::Timeout)?
+            .map_err(session_error)
+    }
+}
+
+fn single_statement(sql: &str) -> Result<(), CoreError> {
+    match split_statements(sql.to_string()).len() {
+        1 => Ok(()),
+        0 => Err(CoreError::InvalidInput { message: "Nothing to run".into() }),
+        _ => Err(CoreError::InvalidInput { message: "Run one statement at a time".into() }),
+    }
+}
+
+pub(crate) fn quote(identifier: &str) -> String {
+    format!("`{}`", identifier.replace('`', "``"))
+}
+
+async fn read_only(conn: &mut Conn, sql: &str) -> Result<Arc<ResultSet>, CoreError> {
+    conn.query_drop("START TRANSACTION READ ONLY").await.map_err(session_error)?;
+    let result = collect(conn, sql).await;
+    let ended = conn.query_drop("ROLLBACK").await.map_err(session_error);
+    let result = result?;
+    ended?;
+    Ok(result)
+}
+
+async fn collect(conn: &mut Conn, sql: &str) -> Result<Arc<ResultSet>, CoreError> {
+    let start = Instant::now();
+    let mut result = conn.query_iter(sql).await.map_err(session_error)?;
+    let columns = result.columns().unwrap_or_default();
+    let affected_rows = result.affected_rows();
+    let mut rows = Vec::new();
+    let mut capped = false;
+    // Read to the end even past the cap, or the connection is left mid-result.
+    while let Some(row) = result.next().await.map_err(session_error)? {
+        if rows.len() == ROW_CAP {
+            capped = true;
+            continue;
+        }
+        rows.push(cells(row, &columns));
+    }
+    result.drop_result().await.map_err(session_error)?;
+    Ok(Arc::new(ResultSet {
+        columns: columns.iter().map(column).collect(),
+        rows,
+        capped,
+        affected_rows,
+        elapsed_ms: start.elapsed().as_millis() as u64,
+    }))
+}
+
+fn cells(row: Row, columns: &[mysql_async::Column]) -> Vec<Cell> {
+    row.unwrap().into_iter().zip(columns).map(|(value, c)| cell(value, c)).collect()
+}
