@@ -52,7 +52,7 @@ public final class TabSession {
     @ObservationIgnored private var queue: [(shape: TableShape, key: [ColumnValue])] = []
     @ObservationIgnored private var lastQuery: String?
     /// The database the connection was last told to use.
-    @ObservationIgnored private var usedDatabase: String?
+    @ObservationIgnored private var serverDatabase: String?
 
     @ObservationIgnored public var onViewChange: ((String?, String?, ViewMode) -> Void)?
     @ObservationIgnored let confirmsWrites: () -> Bool
@@ -87,7 +87,7 @@ public final class TabSession {
         state = .connecting
         errorMessage = nil
         await dropService()
-        usedDatabase = nil
+        serverDatabase = nil
         do {
             let service = try await connector(config)
             self.service = service
@@ -251,18 +251,24 @@ public final class TabSession {
         defer { isRunning = false }
         queryError = nil
         do {
-            if let database, database != usedDatabase {
+            if let database, database != serverDatabase {
                 _ = try await service.run("USE `\(database.replacingOccurrences(of: "`", with: "``"))`", access: .readWrite)
-                usedDatabase = database
+                serverDatabase = database
             }
             queryResult = try await service.run(statement, access: access)
             lastQuery = statement
-            // A typed USE is undone before the next run, so queries match the database shown.
-            if splitStatements(sql: statement).first?.text.lowercased().hasPrefix("use ") == true { usedDatabase = nil }
+            // A typed USE moves the list on the left, so it always shows where statements run.
+            if let name = usedDatabase(sql: statement) {
+                serverDatabase = name
+                await select(database: name)
+            }
         } catch {
             queryResult = nil
             if case CoreError.ConnectionLost = error {
                 await fail(error)
+                if classify(sql: statement) == .write {
+                    state = .failed("\(message(of: error)) The statement may or may not have run: check before running it again.")
+                }
             } else {
                 queryError = message(of: error)
             }
@@ -352,6 +358,10 @@ public final class TabSession {
         } catch {
             if case CoreError.ConnectionLost = error {
                 await fail(error)
+                // Stays with the changes through a reconnect.
+                applyFailure = ApplyFailure(
+                    message: "The connection dropped while writing. These changes may already be written: check the data before applying them again.",
+                    isConflict: false)
             } else {
                 let conflict = if case CoreError.Conflict = error { true } else { false }
                 applyFailure = ApplyFailure(message: message(of: error), isConflict: conflict)

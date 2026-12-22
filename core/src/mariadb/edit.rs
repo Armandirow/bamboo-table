@@ -7,7 +7,7 @@ use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Params, Value};
 use tokio::time::timeout;
 
-use super::query::{ResultSet, quote};
+use super::query::{ResultSet, ensure_no_transaction, quote};
 use super::session::{MariaSession, QUERY_TIMEOUT, closed, session_error};
 use super::value::Cell;
 use crate::CoreError;
@@ -148,6 +148,7 @@ impl MariaSession {
 }
 
 async fn transaction(conn: &mut Conn, changes: &[RowChange]) -> Result<u32, CoreError> {
+    ensure_no_transaction(conn).await?;
     // Strict mode makes the server refuse values it would otherwise cut or convert.
     for sql in [
         "SET @bamboo_sql_mode = @@sql_mode",

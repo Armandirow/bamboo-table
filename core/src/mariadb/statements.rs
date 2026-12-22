@@ -118,6 +118,44 @@ pub fn split_statements(sql: String) -> Vec<Statement> {
         .collect()
 }
 
+/// The words and quoted names of a statement, without comments and spacing.
+fn meaningful(sql: &str) -> Vec<(Kind, &str)> {
+    tokenize(sql)
+        .into_iter()
+        .filter(|t| !matches!(t.kind, Kind::Space | Kind::Comment))
+        .map(|t| (t.kind, &sql[t.start..t.end]))
+        .collect()
+}
+
+/// Statements that open or hold a transaction. `COMMIT` and `ROLLBACK` are not
+/// among them: they are the way out of one.
+pub(crate) fn holds_transaction(sql: &str) -> bool {
+    let tokens = meaningful(sql);
+    let words: Vec<String> =
+        tokens.iter().filter(|t| t.0 == Kind::Word).map(|t| t.1.to_ascii_uppercase()).collect();
+    match words.first().map(String::as_str) {
+        Some("BEGIN" | "LOCK" | "XA" | "SAVEPOINT") => true,
+        Some("START") => words.get(1).is_some_and(|w| w == "TRANSACTION"),
+        Some("SET") => words.iter().any(|w| w == "AUTOCOMMIT"),
+        _ => false,
+    }
+}
+
+/// The database a `USE` statement switches to.
+#[uniffi::export]
+pub fn used_database(sql: String) -> Option<String> {
+    match meaningful(&sql)[..] {
+        [(Kind::Word, verb), (kind, name), ..] if verb.eq_ignore_ascii_case("use") => match kind {
+            Kind::Word => Some(name.to_string()),
+            Kind::Quoted if name.len() > 1 && name.starts_with('`') => {
+                Some(name[1..name.len() - 1].replace("``", "`"))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
 pub enum StatementKind {
     Read,

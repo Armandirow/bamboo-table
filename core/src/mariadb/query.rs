@@ -5,8 +5,8 @@ use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Row};
 use tokio::time::timeout;
 
-use super::session::{MariaSession, QUERY_TIMEOUT, closed, session_error};
-use super::statements::split_statements;
+use super::session::{MariaSession, QUERY_TIMEOUT, closed, give_up, session_error};
+use super::statements::{holds_transaction, split_statements};
 use super::value::{Cell, ResultColumn, cell, column};
 use crate::CoreError;
 
@@ -74,6 +74,12 @@ impl MariaSession {
     /// Runs exactly one statement.
     pub async fn run(&self, sql: String, access: Access) -> Result<Arc<ResultSet>, CoreError> {
         single_statement(&sql)?;
+        if holds_transaction(&sql) {
+            return Err(CoreError::InvalidInput {
+                message: "Each statement runs on its own here: transactions and table locks aren't supported yet."
+                    .into(),
+            });
+        }
         let mut state = self.state.lock().await;
         let conn = &mut state.as_mut().ok_or_else(closed)?.conn;
         match access {
@@ -116,13 +122,15 @@ impl MariaSession {
         single_statement(&sql)?;
 
         let mut state = self.state.lock().await;
-        let conn = &mut state.as_mut().ok_or_else(closed)?.conn;
         // The server refuses to prepare more than one statement: a second guard on the filter.
-        let prepared = timeout(QUERY_TIMEOUT, conn.prep(sql.as_str()))
-            .await
-            .map_err(|_| CoreError::Timeout)?
-            .map_err(session_error)?;
-        conn.close(prepared).await.map_err(session_error)?;
+        let prepare = async {
+            let conn = &mut state.as_mut().ok_or_else(closed)?.conn;
+            let prepared = conn.prep(sql.as_str()).await.map_err(session_error)?;
+            conn.close(prepared).await.map_err(session_error)
+        };
+        let prepared = timeout(QUERY_TIMEOUT, prepare).await;
+        prepared.unwrap_or_else(|_| Err(give_up(&mut state)))?;
+        let conn = &mut state.as_mut().ok_or_else(closed)?.conn;
         read_only(conn, &sql).await
     }
 
@@ -152,7 +160,19 @@ pub(crate) fn quote(identifier: &str) -> String {
     format!("`{}`", identifier.replace('`', "``"))
 }
 
+/// `START TRANSACTION` would silently commit one that is already open.
+pub(crate) async fn ensure_no_transaction(conn: &mut Conn) -> Result<(), CoreError> {
+    let open: Option<u8> = conn.query_first("SELECT @@in_transaction").await.map_err(session_error)?;
+    if open == Some(1) {
+        return Err(CoreError::Database {
+            message: "A transaction is open on this connection. Run COMMIT or ROLLBACK in the query view first.".into(),
+        });
+    }
+    Ok(())
+}
+
 async fn read_only(conn: &mut Conn, sql: &str) -> Result<Arc<ResultSet>, CoreError> {
+    ensure_no_transaction(conn).await?;
     conn.query_drop("START TRANSACTION READ ONLY").await.map_err(session_error)?;
     let result = collect(conn, sql).await;
     let ended = conn.query_drop("ROLLBACK").await.map_err(session_error);

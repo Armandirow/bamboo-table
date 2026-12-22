@@ -97,11 +97,11 @@ impl MariaSession {
     /// Checks the connection with a round trip.
     pub async fn ping(&self) -> Result<(), CoreError> {
         let mut state = self.state.lock().await;
-        let state = state.as_mut().ok_or_else(closed)?;
-        timeout(CONNECT_TIMEOUT, state.conn.ping())
-            .await
-            .map_err(|_| CoreError::Timeout)?
-            .map_err(session_error)
+        let conn = &mut state.as_mut().ok_or_else(closed)?.conn;
+        match timeout(CONNECT_TIMEOUT, conn.ping()).await {
+            Ok(answer) => answer.map_err(session_error),
+            Err(_) => Err(give_up(&mut state)),
+        }
     }
 
     pub async fn close(&self) {
@@ -115,6 +115,13 @@ impl MariaSession {
             let _ = state.conn.disconnect().await;
         }
     }
+}
+
+/// A request abandoned half way leaves its answer in the stream, where the next
+/// request would read it as its own. The connection is only fit to be dropped.
+pub(crate) fn give_up(state: &mut Option<State>) -> CoreError {
+    *state = None;
+    CoreError::ConnectionLost { message: "the server did not answer in time".into() }
 }
 
 pub(crate) fn closed() -> CoreError {

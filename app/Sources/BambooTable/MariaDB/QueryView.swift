@@ -42,7 +42,7 @@ struct QueryView: View {
             Button("Run", role: .destructive) { Task { await session.confirm() } }
             Button("Cancel", role: .cancel) { session.confirmation = nil }
         } message: { statement in
-            Text("It can change data.\n\n\(statement.prefix(600))")
+            Text("It can change data. It runs in \(session.database ?? "no database").\n\n\(statement.prefix(600))")
         }
     }
 

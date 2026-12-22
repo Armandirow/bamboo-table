@@ -85,11 +85,40 @@ private func runs(_ fake: FakeMaria) -> [String] {
     #expect(session.queryError == "syntax" && session.state == .ready && !session.isRunning)
 }
 
-@Test @MainActor func typedUseDoesNotStickOverTheDatabaseShown() async {
+@Test @MainActor func typedUseMovesTheDatabaseShown() async {
     let fake = FakeMaria()
     let session = await connectedSession(fake)
-    await session.run(sql: "SELECT 1", selection: caret(0))
-    await session.run(sql: "use other", selection: caret(0))
+    await session.run(sql: "-- switch\nUSE `information_schema`", selection: caret(0))
+    #expect(session.database == "information_schema")
     await session.run(sql: "SELECT 2", selection: caret(0))
-    #expect(fake.log.withLock { $0.runs.map(\.0) } == ["USE `shop`", "SELECT 1", "use other", "USE `shop`", "SELECT 2"])
+    // No USE of our own may follow and undo theirs.
+    #expect(fake.log.withLock { $0.runs.map(\.0) } == ["USE `shop`", "-- switch\nUSE `information_schema`", "SELECT 2"])
+}
+
+@Test @MainActor func lostConnectionWhileWritingSaysItMayHaveHappened() async {
+    let fake = FakeMaria()
+    let session = await connectedSession(fake)
+    await session.run(sql: "SELECT 0", selection: caret(0))
+    fake.failure.withLock { $0 = .ConnectionLost(message: "gone") }
+    await session.run(sql: "UPDATE t SET n = n + 1", selection: caret(0))
+    #expect(session.state == .failed("Connection lost: gone The statement may or may not have run: check before running it again."))
+
+    fake.failure.withLock { $0 = nil }
+    await session.reconnect()
+    fake.failure.withLock { $0 = .ConnectionLost(message: "gone") }
+    await session.run(sql: "SELECT 1", selection: caret(0))
+    #expect(session.state == .failed("Connection lost: gone"))
+}
+
+@Test @MainActor func lostConnectionWhileApplyingKeepsAWarningOnTheChanges() async {
+    let fake = FakeMaria()
+    let session = await connectedSession(fake, confirms: true)
+    let shape = TableShape(database: "shop", table: "people", columns: ["id", "name"], key: [0], editable: [true, true])
+    session.addRow(in: shape)
+    fake.failure.withLock { $0 = .ConnectionLost(message: "gone") }
+    #expect(await session.apply(shape) == false)
+    fake.failure.withLock { $0 = nil }
+    await session.reconnect()
+    #expect(session.pendingCount == 1)
+    #expect(session.applyFailure?.message.contains("may already be written") == true)
 }

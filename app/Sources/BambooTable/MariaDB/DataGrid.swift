@@ -64,7 +64,7 @@ struct DataGrid: NSViewRepresentable {
     }
 }
 
-final class GridTableView: NSTableView {
+class GridTableView: NSTableView {
     weak var coordinator: GridCoordinator?
 
     @objc func copy(_ sender: Any?) { coordinator?.copySelection() }
@@ -331,8 +331,11 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         NSPasteboard.general.setString(tsv(cells), forType: .string)
     }
 
-    func deleteSelection() {
-        let chosen = actionRows.filter { rows.indices.contains($0) }.map { rows[$0] }
+    /// The Delete key acts on the selection alone.
+    func deleteSelection() { delete(table?.selectedRowIndexes ?? []) }
+
+    private func delete(_ indexes: IndexSet) {
+        let chosen = indexes.filter { rows.indices.contains($0) }.map { rows[$0] }
         if !chosen.isEmpty { grid.editing?.delete(chosen) }
     }
 
@@ -362,5 +365,5 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         copySelection()
     }
 
-    @objc private func deleteRows() { deleteSelection() }
+    @objc private func deleteRows() { delete(actionRows) }
 }

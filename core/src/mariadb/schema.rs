@@ -2,7 +2,7 @@ use mysql_async::prelude::{FromRow, Queryable};
 use mysql_async::Params;
 use tokio::time::timeout;
 
-use super::session::{MariaSession, QUERY_TIMEOUT, closed, session_error};
+use super::session::{MariaSession, QUERY_TIMEOUT, closed, session_error, give_up};
 use crate::CoreError;
 
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
@@ -49,11 +49,11 @@ impl MariaSession {
         T: FromRow + Send + 'static,
     {
         let mut state = self.state.lock().await;
-        let state = state.as_mut().ok_or_else(closed)?;
-        timeout(QUERY_TIMEOUT, state.conn.exec(sql, params.into()))
-            .await
-            .map_err(|_| CoreError::Timeout)?
-            .map_err(session_error)
+        let conn = &mut state.as_mut().ok_or_else(closed)?.conn;
+        match timeout(QUERY_TIMEOUT, conn.exec(sql, params.into())).await {
+            Ok(rows) => rows.map_err(session_error),
+            Err(_) => Err(give_up(&mut state)),
+        }
     }
 }
 

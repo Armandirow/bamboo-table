@@ -108,3 +108,18 @@ private let escape = #selector(NSResponder.cancelOperation(_:))
     grid.coordinator.deleteSelection()
     #expect(grid.deleted == [[row(0), row(1)]])
 }
+
+private final class StaleClickTable: GridTableView {
+    override var clickedRow: Int { 1 }
+}
+
+@Test @MainActor func deleteKeyIgnoresARowClickedEarlier() async {
+    let grid = Harness()
+    let stale = StaleClickTable()
+    stale.dataSource = grid.coordinator
+    grid.coordinator.table = stale
+    stale.reloadData()
+    stale.selectRowIndexes([0], byExtendingSelection: false)
+    grid.coordinator.deleteSelection()
+    #expect(grid.deleted == [[row(0)]])
+}
