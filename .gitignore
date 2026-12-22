@@ -1,2 +1,6 @@
 .superpowers/
 core/target/
+app/Frameworks/
+app/Sources/BambooCore/
+app/.build/
+build/
