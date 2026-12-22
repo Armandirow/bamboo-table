@@ -26,6 +26,9 @@ struct TabCommands: Commands {
                 }
             }
             .keyboardShortcut("w")
+            Button("Reopen closed tab") { model.mutate { $0.reopenClosedTab() } }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+                .disabled(ui.sheet != nil || !model.workspace.canReopenTab)
             Divider()
             ForEach(Array(model.workspace.groups.prefix(9).enumerated()), id: \.element.id) { index, group in
                 Button(group.name) { model.mutate { $0.jump(to: .group(group.id)) } }

@@ -32,7 +32,7 @@ struct MainView: View {
                 }
             }
         }
-        .background((accent ?? .clear).opacity(0.07))
+        .background((accent ?? .clear).opacity(Tint.window))
         .background(Color(nsColor: .windowBackgroundColor))
         .overlay { Rectangle().strokeBorder(accent ?? .clear, lineWidth: 2).allowsHitTesting(false) }
         .ignoresSafeArea()

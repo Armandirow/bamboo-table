@@ -10,6 +10,9 @@ public struct Workspace: Codable, Equatable, Sendable {
     public private(set) var connections: [Connection] = []
     public private(set) var tabs: [WorkspaceTab] = []
     public private(set) var activeTabID: UUID?
+    /// Newest last. Optional so that files saved without it still load.
+    private var closedTabs: [WorkspaceTab]?
+    private static let closedTabLimit = 20
 
     public init() {}
 
@@ -89,7 +92,18 @@ public struct Workspace: Codable, Equatable, Sendable {
     }
 
     public mutating func closeTab(_ id: UUID) {
+        guard let tab = tabs.first(where: { $0.id == id }) else { return }
+        closedTabs = Array(((closedTabs ?? []) + [tab]).suffix(Self.closedTabLimit))
         removeTabs { $0.id == id }
+    }
+
+    public var canReopenTab: Bool { closedTabs?.isEmpty == false }
+
+    public mutating func reopenClosedTab() {
+        guard let tab = closedTabs?.popLast() else { return }
+        if closedTabs?.isEmpty == true { closedTabs = nil }
+        tabs.append(tab)
+        selectTab(tab.id)
     }
 
     public mutating func setText(_ text: String, tab id: UUID) {
@@ -101,6 +115,7 @@ public struct Workspace: Codable, Equatable, Sendable {
 
     private mutating func removeConnections(_ ids: Set<UUID>) {
         removeTabs { ids.contains($0.connectionID) }
+        closedTabs?.removeAll { ids.contains($0.connectionID) }
         connections.removeAll { ids.contains($0.id) }
     }
 

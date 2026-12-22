@@ -19,13 +19,13 @@ struct GroupCard: View {
             if !group.isCollapsed {
                 VStack(spacing: 2) {
                     ForEach(model.workspace.tabs(in: group.id)) { tab in
-                        TabRow(tab: tab, tint: Color(color))
+                        TabRow(tab: tab, color: color)
                     }
                 }
                 .padding(5)
             }
         }
-        .background(Color(color).opacity(isActive ? 0.14 : 0))
+        .background(Color(color).opacity(isActive ? Tint.activeCard : 0))
         .clipShape(.rect(cornerRadius: 12))
         .overlay {
             RoundedRectangle(cornerRadius: 12)
@@ -102,7 +102,8 @@ struct GroupCard: View {
 
 struct TabRow: View {
     let tab: WorkspaceTab
-    let tint: Color
+    let color: RGB
+    @Environment(\.colorScheme) private var scheme
     @Environment(AppModel.self) private var model
     @Environment(UIState.self) private var ui
     @State private var hovering = false
@@ -134,7 +135,8 @@ struct TabRow: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(tint.opacity(isSelected ? 0.38 : 0), in: .rect(cornerRadius: 7))
+        .foregroundStyle(isSelected ? Color(color.selectedRow(on: .window(scheme)).readableText) : .primary)
+        .background(Color(color).opacity(isSelected ? Tint.selectedRow : 0), in: .rect(cornerRadius: 7))
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Close tab") { model.mutate { $0.closeTab(tab.id) } }

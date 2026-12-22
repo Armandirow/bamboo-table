@@ -35,6 +35,16 @@ public struct RGB: Equatable, Sendable {
         contrast(with: .black) >= contrast(with: .white) ? .black : .white
     }
 
+    /// This colour painted over `base` at the given opacity.
+    public func over(_ base: RGB, opacity: Double) -> RGB {
+        RGB(r: base.r + (r - base.r) * opacity, g: base.g + (g - base.g) * opacity, b: base.b + (b - base.b) * opacity)
+    }
+
+    /// What is behind the selected tab's title: the window, card and row tints of this colour.
+    public func selectedRow(on window: RGB) -> RGB {
+        over(over(over(window, opacity: Tint.window), opacity: Tint.activeCard), opacity: Tint.selectedRow)
+    }
+
     /// This colour, shifted towards black or white only as far as needed to read on `background`.
     public func legible(on background: RGB) -> RGB {
         let target = background.readableText
@@ -45,6 +55,13 @@ public struct RGB: Equatable, Sendable {
         }
         return target
     }
+}
+
+/// Opacities of a group colour, shared by the views and the contrast checks.
+public enum Tint {
+    public static let window = 0.07
+    public static let activeCard = 0.14
+    public static let selectedRow = 0.38
 }
 
 public enum Palette {

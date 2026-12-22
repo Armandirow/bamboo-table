@@ -148,3 +148,48 @@ struct Fixture {
     f.ws.saveConnection(f.localDB)
     #expect(f.ws.tabs.first { $0.id == tab }?.title == "shop2")
 }
+
+@Test func closedTabCanBeReopenedWithItsText() {
+    var f = Fixture()
+    let tab = f.ws.openTab(f.prodDB.id)!
+    f.ws.setText("SELECT 42", tab: tab)
+    f.ws.closeTab(tab)
+    f.ws.toggleCollapsed(f.prod)
+    f.ws.reopenClosedTab()
+    #expect(f.ws.activeTab?.id == tab)
+    #expect(f.ws.activeTab?.text == "SELECT 42")
+    #expect(f.ws.activeGroup?.isCollapsed == false)
+    #expect(!f.ws.canReopenTab)
+}
+
+@Test func closedTabsReopenNewestFirstAndKeepOnlyTwenty() {
+    var f = Fixture()
+    let ids = (0..<25).map { _ in f.ws.openTab(f.localDB.id)! }
+    ids.forEach { f.ws.closeTab($0) }
+    var reopened: [UUID] = []
+    while f.ws.canReopenTab {
+        f.ws.reopenClosedTab()
+        reopened.append(f.ws.activeTabID!)
+    }
+    #expect(reopened == ids.suffix(20).reversed())
+}
+
+@Test func deletingConnectionForgetsItsClosedTabs() {
+    var f = Fixture()
+    f.ws.closeTab(f.ws.openTab(f.localDB.id)!)
+    f.ws.deleteConnection(f.localDB.id)
+    #expect(!f.ws.canReopenTab)
+}
+
+@Test func closedTabsSurviveSaving() throws {
+    var f = Fixture()
+    f.ws.closeTab(f.ws.openTab(f.localDB.id)!)
+    let back = try JSONDecoder().decode(Workspace.self, from: JSONEncoder().encode(f.ws))
+    #expect(back == f.ws && back.canReopenTab)
+}
+
+@Test func workspaceSavedBeforeClosedTabsStillLoads() throws {
+    let old = #"{"version":1,"groups":[],"connections":[],"tabs":[]}"#
+    let workspace = try JSONDecoder().decode(Workspace.self, from: Data(old.utf8))
+    #expect(!workspace.canReopenTab)
+}
