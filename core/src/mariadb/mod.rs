@@ -8,5 +8,5 @@ pub use schema::{ColumnInfo, IndexInfo, TableInfo, TableKind, TableStructure};
 
 pub use session::{MariaConfig, MariaSession, TunnelConfig};
 pub use query::{Access, ResultSet, Sort};
-pub use statements::{Statement, split_statements};
+pub use statements::{Statement, StatementKind, classify, split_statements};
 pub use value::{Cell, ColumnSource, ResultColumn};

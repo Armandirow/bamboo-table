@@ -118,6 +118,40 @@ pub fn split_statements(sql: String) -> Vec<Statement> {
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum StatementKind {
+    Read,
+    Write,
+}
+
+/// `Read` only when the statement is recognisably one. This guards against mistakes;
+/// it is not a security boundary.
+#[uniffi::export]
+pub fn classify(sql: String) -> StatementKind {
+    if split_statements(sql.clone()).len() != 1 {
+        return StatementKind::Write;
+    }
+    let tokens = tokenize(&sql);
+    if tokens.iter().any(|t| !t.terminated || t.kind == Kind::Executable) {
+        return StatementKind::Write;
+    }
+    let words: Vec<String> = tokens
+        .iter()
+        .filter(|t| t.kind == Kind::Word)
+        .map(|t| sql[t.start..t.end].to_ascii_uppercase())
+        .collect();
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(&w.as_str()));
+    // Words that make even a SELECT change something.
+    if has(&["INTO", "ANALYZE", "NEXTVAL", "SETVAL"]) || words.windows(2).any(|w| w == ["NEXT", "VALUE"]) {
+        return StatementKind::Write;
+    }
+    match words.first().map(String::as_str) {
+        Some("SELECT" | "SHOW" | "DESCRIBE" | "DESC" | "EXPLAIN") => StatementKind::Read,
+        Some("WITH") if !has(&["INSERT", "UPDATE", "DELETE", "REPLACE"]) => StatementKind::Read,
+        _ => StatementKind::Write,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,5 +184,26 @@ mod tests {
         let parts = split_statements("SELECT '🎋';\n SELECT 2".into());
         assert_eq!((parts[0].start, parts[0].end), (0, 11));
         assert_eq!((parts[1].start, parts[1].end), (14, 22));
+    }
+
+    #[test]
+    fn classifies() {
+        for sql in [
+            "SELECT 1", "select * from t", "  SHOW TABLES", "DESCRIBE t", "desc t", "EXPLAIN SELECT 1",
+            "WITH a AS (SELECT 1) SELECT * FROM a", "-- DROP\nSELECT 1", "/* x */ SELECT 1;",
+            "SELECT 'into'", "SELECT `into` FROM t", "(SELECT 1) UNION (SELECT 2)",
+        ] {
+            assert_eq!(classify(sql.into()), StatementKind::Read, "{sql}");
+        }
+        for sql in [
+            "", "-- only a comment", "DELETE FROM t", "update t set a = 1", "DROP TABLE t", "CALL p()",
+            "SET @a = 1", "USE db", "ANALYZE TABLE t", "ANALYZE SELECT 1", "EXPLAIN ANALYZE SELECT 1",
+            "SELECT 1 INTO OUTFILE '/tmp/x'", "SELECT a INTO @v FROM t",
+            "WITH a AS (SELECT 1) DELETE FROM t", "SELECT 1 /*! , SLEEP(1) */", "SELECT /*M! 1 */ 2",
+            "SELECT NEXTVAL(s)", "SELECT SETVAL(s, 1)", "SELECT NEXT VALUE FOR s", "SELECT 'open",
+            "SELECT 1; DELETE FROM t", "FLUSH TABLES", "whatever",
+        ] {
+            assert_eq!(classify(sql.into()), StatementKind::Write, "{sql}");
+        }
     }
 }

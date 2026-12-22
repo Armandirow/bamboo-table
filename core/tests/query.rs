@@ -155,3 +155,15 @@ async fn cancel_stops_a_running_query() {
     assert!(start.elapsed() < Duration::from_secs(5));
     s.ping().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore]
+async fn read_only_run_blocks_writing_function() {
+    let (s, db) = fixture().await;
+    common::execute(&[&format!(
+        "CREATE FUNCTION {db}.sneaky() RETURNS INT MODIFIES SQL DATA BEGIN DELETE FROM {db}.t; RETURN 1; END"
+    )])
+    .await;
+    assert!(s.run(format!("SELECT {db}.sneaky()"), Access::ReadOnly).await.is_err());
+    assert_eq!(run(&s, &format!("SELECT * FROM {db}.t")).await.row_count(), 3);
+}
