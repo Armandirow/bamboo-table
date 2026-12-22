@@ -63,6 +63,12 @@ impl ResultSet {
     }
 }
 
+impl ResultSet {
+    pub(crate) fn cell(&self, row: u64, column: u32) -> Option<&Cell> {
+        self.rows.get(row as usize)?.get(column as usize)
+    }
+}
+
 #[uniffi::export(async_runtime = "tokio")]
 impl MariaSession {
     /// Runs exactly one statement.
