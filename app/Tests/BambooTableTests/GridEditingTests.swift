@@ -123,3 +123,21 @@ private final class StaleClickTable: GridTableView {
     grid.coordinator.deleteSelection()
     #expect(grid.deleted == [[row(0)]])
 }
+
+@Test @MainActor func theSelectionFollowsRowsNotLineNumbers() async {
+    let grid = Harness()
+    grid.table.selectRowIndexes([0], byExtendingSelection: false)
+    grid.reload(Harness.rows.reversed())
+    #expect(grid.table.selectedRowIndexes == [1])
+    // Another page: what was selected is not there.
+    grid.reload([[Harness.text("7"), Harness.text("seven"), .null]])
+    #expect(grid.table.selectedRowIndexes.isEmpty)
+}
+
+@Test @MainActor func longValuesStayOnOneLine() async throws {
+    let grid = Harness()
+    let cell = try #require(grid.table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTableCellView)
+    let text = try #require(cell.textField?.attributedStringValue)
+    let style = text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+    #expect(style?.lineBreakMode == .byTruncatingTail)
+}

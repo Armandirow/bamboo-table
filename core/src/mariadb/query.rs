@@ -5,7 +5,7 @@ use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Row};
 use tokio::time::timeout;
 
-use super::session::{MariaSession, QUERY_TIMEOUT, closed, give_up, session_error};
+use super::session::{MariaSession, QUERY_TIMEOUT, State, closed, give_up, session_error};
 use super::statements::{holds_transaction, split_statements};
 use super::value::{Cell, ResultColumn, cell, column};
 use crate::CoreError;
@@ -88,6 +88,22 @@ impl MariaSession {
         }
     }
 
+    /// How many rows `browse` would page through. The server gives up after 20 s,
+    /// before we would have to drop the connection.
+    pub async fn count(&self, database: String, table: String, filter: Option<String>) -> Result<u64, CoreError> {
+        let sql = format!("SELECT COUNT(*) FROM {}", from_where(&database, &table, filter));
+        single_statement(&sql)?;
+        let mut state = self.state.lock().await;
+        prepare_alone(&mut state, &sql).await?;
+        let conn = &mut state.as_mut().ok_or_else(closed)?.conn;
+        let result = read_only(conn, &format!("SET STATEMENT max_statement_time = 20 FOR {sql}")).await?;
+        match result.cell(0, 0) {
+            Some(Cell::Text { value, .. }) => value.parse().ok(),
+            _ => None,
+        }
+        .ok_or_else(|| CoreError::Database { message: "The server did not say how many rows there are.".into() })
+    }
+
     /// One page of a table. `filter` is what would follow `WHERE`.
     pub async fn browse(
         &self,
@@ -105,11 +121,7 @@ impl MariaSession {
                 (&database, &table),
             )
             .await?;
-        let mut sql = format!("SELECT * FROM {}.{}", quote(&database), quote(&table));
-        if let Some(filter) = filter.filter(|f| !f.trim().is_empty()) {
-            // The newlines keep a trailing comment from swallowing the rest.
-            sql.push_str(&format!(" WHERE (\n{filter}\n)"));
-        }
+        let mut sql = format!("SELECT * FROM {}", from_where(&database, &table, filter));
         let mut order: Vec<String> = sort
             .iter()
             .map(|s| format!("{} {}", quote(&s.column), if s.descending { "DESC" } else { "ASC" }))
@@ -122,14 +134,7 @@ impl MariaSession {
         single_statement(&sql)?;
 
         let mut state = self.state.lock().await;
-        // The server refuses to prepare more than one statement: a second guard on the filter.
-        let prepare = async {
-            let conn = &mut state.as_mut().ok_or_else(closed)?.conn;
-            let prepared = conn.prep(sql.as_str()).await.map_err(session_error)?;
-            conn.close(prepared).await.map_err(session_error)
-        };
-        let prepared = timeout(QUERY_TIMEOUT, prepare).await;
-        prepared.unwrap_or_else(|_| Err(give_up(&mut state)))?;
+        prepare_alone(&mut state, &sql).await?;
         let conn = &mut state.as_mut().ok_or_else(closed)?.conn;
         read_only(conn, &sql).await
     }
@@ -154,6 +159,27 @@ fn single_statement(sql: &str) -> Result<(), CoreError> {
         0 => Err(CoreError::InvalidInput { message: "Nothing to run".into() }),
         _ => Err(CoreError::InvalidInput { message: "Run one statement at a time".into() }),
     }
+}
+
+/// `table [WHERE filter]`.
+fn from_where(database: &str, table: &str, filter: Option<String>) -> String {
+    let table = format!("{}.{}", quote(database), quote(table));
+    match filter.filter(|f| !f.trim().is_empty()) {
+        // The newlines keep a trailing comment from swallowing the rest.
+        Some(filter) => format!("{table} WHERE (\n{filter}\n)"),
+        None => table,
+    }
+}
+
+/// The server refuses to prepare more than one statement: a second guard on the filter.
+async fn prepare_alone(state: &mut Option<State>, sql: &str) -> Result<(), CoreError> {
+    let prepare = async {
+        let conn = &mut state.as_mut().ok_or_else(closed)?.conn;
+        let prepared = conn.prep(sql).await.map_err(session_error)?;
+        conn.close(prepared).await.map_err(session_error)
+    };
+    let prepared = timeout(QUERY_TIMEOUT, prepare).await;
+    prepared.unwrap_or_else(|_| Err(give_up(state)))
 }
 
 pub(crate) fn quote(identifier: &str) -> String {

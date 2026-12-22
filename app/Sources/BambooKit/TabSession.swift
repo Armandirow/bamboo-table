@@ -20,7 +20,7 @@ public final class TabSession {
         case failed(String)
     }
 
-    static let pageSize = 500
+    public static let pageSize = 500
     private static let systemDatabases: Set<String> = ["information_schema", "performance_schema", "mysql", "sys"]
 
     public let config: MariaConfig
@@ -31,6 +31,13 @@ public final class TabSession {
     public private(set) var table: String?
     public private(set) var structure: TableStructure?
     public private(set) var content: QueryResult?
+    /// The page of the table being shown, from 0.
+    public private(set) var page = 0
+    /// Rows matching the filter, once counted. Other people's writes can make it stale.
+    public private(set) var exactRows: Int?
+    public private(set) var isCounting = false
+    /// The filter the rows on screen were loaded with.
+    private var appliedFilter = ""
     public private(set) var isLoading = false
     /// The last failure that left the connection usable.
     public var errorMessage: String?
@@ -58,7 +65,6 @@ public final class TabSession {
     @ObservationIgnored let confirmsWrites: () -> Bool
     @ObservationIgnored private let connector: MariaConnector
     @ObservationIgnored private(set) var service: (any MariaService)?
-    @ObservationIgnored private var hasMore = false
     /// Bumped whenever what is shown changes, so late answers are thrown away.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var started = false
@@ -171,7 +177,9 @@ public final class TabSession {
         generation += 1
         structure = nil
         content = nil
-        hasMore = false
+        page = 0
+        exactRows = nil
+        appliedFilter = ""
     }
 
     public func sort(by column: String) async {
@@ -179,31 +187,79 @@ public final class TabSession {
         await reloadContent()
     }
 
+    /// Shows the first page again, after the filter or the order changed, or to refresh.
     public func reloadContent() async {
-        generation += 1
-        hasMore = false
-        await loadPage(offset: 0)
+        if filter != appliedFilter { exactRows = nil }
+        await loadPage(0)
     }
 
-    public func loadMore() async {
-        guard hasMore, !isLoading, let content else { return }
-        await loadPage(offset: content.rows.count)
+    public func go(toPage wanted: Int) async {
+        await loadPage(max(wanted, 0))
     }
 
-    private func loadPage(offset: Int) async {
+    public func goToLastPage() async {
+        await countRows()
+        if let pageCount, exactRows != nil { await loadPage(pageCount - 1) }
+    }
+
+    public func countRows() async {
+        guard let database, let table, !isCounting else { return }
+        let filter = appliedFilter
+        isCounting = true
+        defer { isCounting = false }
+        await attempt { service in
+            let rows = try await service.count(database: database, table: table,
+                                               filter: filter.isEmpty ? nil : filter)
+            // Paging meanwhile keeps the count; another filter or table does not.
+            guard database == self.database, table == self.table, filter == appliedFilter else { return }
+            exactRows = Int(rows)
+        }
+    }
+
+    /// The server's rough figure, which says nothing about filtered rows.
+    public var estimatedRows: Int? {
+        guard appliedFilter.isEmpty else { return nil }
+        return tables.first { $0.name == table }?.approxRows.map(Int.init)
+    }
+
+    /// Unknown until counted, or estimated; never less than what is known to exist.
+    public var pageCount: Int? {
+        if let exactRows { return max((exactRows + Self.pageSize - 1) / Self.pageSize, 1) }
+        guard let estimatedRows, estimatedRows > page * Self.pageSize + (content?.rows.count ?? 0) else { return nil }
+        return (estimatedRows + Self.pageSize - 1) / Self.pageSize
+    }
+
+    public var hasNextPage: Bool {
+        guard let content, content.rows.count == Self.pageSize else { return false }
+        return exactRows.map { (page + 1) * Self.pageSize < $0 } ?? true
+    }
+
+    /// Replaces the rows shown; the old ones stay until the new ones arrive.
+    private func loadPage(_ wanted: Int) async {
         guard let database, let table else { return }
+        generation += 1
         let current = generation
+        let filter = filter
         isLoading = true
         await attempt { service in
-            let page = try await service.browse(database: database, table: table,
-                                                filter: filter.isEmpty ? nil : filter, sort: sort, offset: offset)
+            var number = wanted
+            var result: QueryResult
+            repeat {
+                result = try await service.browse(database: database, table: table,
+                                                  filter: filter.isEmpty ? nil : filter, sort: sort,
+                                                  offset: number * Self.pageSize)
+                if !result.rows.isEmpty || number == 0 { break }
+                // Past the end: count once to find the last page. If the count
+                // still points past it, rows are going away, so step back.
+                let rows = Int(try await service.count(database: database, table: table,
+                                                       filter: filter.isEmpty ? nil : filter))
+                if current == generation { exactRows = rows }
+                number = min(max(rows - 1, 0) / Self.pageSize, number - 1)
+            } while current == generation
             guard current == generation else { return }
-            if offset == 0 {
-                content = page
-            } else {
-                content?.rows.append(contentsOf: page.rows)
-            }
-            hasMore = page.rows.count == Self.pageSize
+            content = result
+            page = number
+            appliedFilter = filter
         }
         if current == generation { isLoading = false }
     }
@@ -400,34 +456,14 @@ public final class TabSession {
     }
 
     private func reloadAfterWrite(_ shape: TableShape) async {
-        if database == shape.database, table == shape.table { await reloadKeepingPosition() }
+        if database == shape.database, table == shape.table {
+            exactRows = nil
+            await loadPage(page)
+        }
         if let result = queryResult, let own = TableShape(result), id(own) == id(shape), let lastQuery,
            classify(sql: lastQuery) == .read {
             await attempt { service in queryResult = try await service.run(lastQuery, access: .readOnly) }
         }
-    }
-
-    /// Loads the rows already shown again, without clearing them first.
-    private func reloadKeepingPosition() async {
-        guard let database, let table, let content else { return }
-        generation += 1
-        let current = generation
-        let wanted = max(content.rows.count, 1)
-        await attempt { service in
-            var all: QueryResult?
-            var lastPage = Self.pageSize
-            while lastPage == Self.pageSize, (all?.rows.count ?? 0) < wanted {
-                let page = try await service.browse(database: database, table: table,
-                                                    filter: filter.isEmpty ? nil : filter, sort: sort,
-                                                    offset: all?.rows.count ?? 0)
-                lastPage = page.rows.count
-                if all == nil { all = page } else { all?.rows.append(contentsOf: page.rows) }
-            }
-            guard current == generation else { return }
-            self.content = all
-            hasMore = lastPage == Self.pageSize
-        }
-        if current == generation { isLoading = false }
     }
 
     /// Loads the current values and keeps the pending edits on top of them.

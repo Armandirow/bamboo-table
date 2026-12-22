@@ -16,6 +16,8 @@ final class FakeMaria: MariaService {
     let log = Mutex(Log())
     let failure = Mutex<CoreError?>(nil)
     let result = Mutex(FakeMaria.people)
+    /// When set, browsing answers pages of a table this long.
+    let tableSize = Mutex<Int?>(nil)
 
     static let people = QueryResult(
         columns: ["id", "name"].map { ResultColumn(name: $0, typeName: "var_string", source: nil) },
@@ -53,7 +55,15 @@ final class FakeMaria: MariaService {
     func browse(database: String, table: String, filter: String?, sort: Sort?, offset: Int) async throws -> QueryResult {
         log.withLock { $0.browses.append((table, filter, sort, offset)) }
         try check()
-        return result.withLock { $0 }
+        var page = result.withLock { $0 }
+        if let size = tableSize.withLock({ $0 }) {
+            page.rows = Array(repeating: page.rows[0], count: max(0, min(500, size - offset)))
+        }
+        return page
+    }
+    func count(database: String, table: String, filter: String?) async throws -> UInt64 {
+        try check()
+        return UInt64(tableSize.withLock { $0 } ?? result.withLock { $0.rows.count })
     }
     func cancel() async {}
     func apply(_ changes: [RowChange]) async throws {

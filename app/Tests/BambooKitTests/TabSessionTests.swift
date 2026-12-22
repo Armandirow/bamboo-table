@@ -61,22 +61,6 @@ import Testing
     #expect(session.table == "people" && session.mode == .structure)
 }
 
-@Test @MainActor func scrollingLoadsNextPageOnlyAfterAFullOne() async {
-    let fake = FakeMaria()
-    let row = FakeMaria.people.rows[0]
-    fake.result.withLock { $0.rows = Array(repeating: row, count: 500) }
-    let session = await connectedSession(fake)
-    await session.select(table: "people")
-    await session.loadMore()
-    #expect(fake.log.withLock { $0.browses.map(\.offset) } == [0, 500])
-    #expect(session.content?.rows.count == 1000)
-
-    fake.result.withLock { $0.rows = [row] }
-    await session.reloadContent()
-    await session.loadMore()
-    #expect(fake.log.withLock { $0.browses.count } == 3)
-}
-
 @MainActor private func model(_ fake: FakeMaria) -> (AppModel, Connection, UUID) {
     let model = AppModel(store: temporaryStore(), secrets: InMemorySecretStore(), maria: fake.connector)
     var group = UUID()

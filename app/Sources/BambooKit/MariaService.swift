@@ -28,6 +28,7 @@ public protocol MariaService: Sendable {
     func structure(database: String, table: String) async throws -> TableStructure
     func run(_ sql: String, access: Access) async throws -> QueryResult
     func browse(database: String, table: String, filter: String?, sort: Sort?, offset: Int) async throws -> QueryResult
+    func count(database: String, table: String, filter: String?) async throws -> UInt64
     func cancel() async
     func apply(_ changes: [RowChange]) async throws
     func close() async
@@ -61,6 +62,10 @@ public struct RustMaria: MariaService {
                        offset: Int) async throws -> QueryResult {
         try await value(of: session.browse(database: database, table: table, filter: filter, sort: sort,
                                            offset: UInt64(offset)))
+    }
+
+    public func count(database: String, table: String, filter: String?) async throws -> UInt64 {
+        try await session.count(database: database, table: table, filter: filter)
     }
 
     public func cancel() async {

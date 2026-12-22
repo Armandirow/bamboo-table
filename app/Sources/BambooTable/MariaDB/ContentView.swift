@@ -25,7 +25,7 @@ struct ContentPane: View {
                 if let content = session.content {
                     EditableGrid(session: session, result: content, showsDrafts: true, sort: session.sort,
                                  onSort: { column in Task { await session.sort(by: column) } },
-                                 onNearEnd: { Task { await session.loadMore() } },
+                                 page: session.page,
                                  applies: $applies)
                         // ⌘↩ applies here; the query view gives the same keys to Run.
                         .background {
@@ -48,15 +48,16 @@ struct ContentPane: View {
 
     private var status: some View {
         HStack {
-            Text("\(session.content?.rows.count ?? 0) rows loaded")
+            PageBar(session: session)
             if session.isLoading { ProgressView().controlSize(.small) }
             Spacer()
             if let shape = session.content.flatMap(TableShape.init) {
                 Button("Add row", systemImage: "plus") { session.addRow(in: shape) }
+                    .labelStyle(.iconOnly)
+                    .help("Add row")
             }
         }
         .font(.callout)
-        .foregroundStyle(.secondary)
     }
 
     private func reload() {

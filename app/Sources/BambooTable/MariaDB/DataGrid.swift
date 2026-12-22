@@ -18,7 +18,8 @@ struct DataGrid: NSViewRepresentable {
     var editing: GridEditing?
     var sort: Sort?
     var onSort: (@MainActor (String) -> Void)?
-    var onNearEnd: (@MainActor () -> Void)?
+    /// Which page of a table this is; a change starts again at the top.
+    var page = 0
 
     var rows: [EditRow] {
         let existing = result.rows.map(EditRow.existing)
@@ -129,6 +130,7 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             // Reloading would throw away what is being typed.
             if session == nil { reload() } else { needsReload = true }
         }
+        if old.page != new.page { table.scrollRowToVisible(0) }
         for (index, column) in table.tableColumns.enumerated() {
             let sorted = new.sort.map { $0.column == names[index] } ?? false
             let arrow = new.sort?.descending == true ? "NSDescendingSortIndicator" : "NSAscendingSortIndicator"
@@ -138,10 +140,19 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     private func reload() {
         needsReload = false
-        let selected = table?.selectedRowIndexes ?? []
+        // By key, not by line: after a sort or a new page other rows sit on those lines,
+        // and Delete must not reach them.
+        let selected = (table?.selectedRowIndexes ?? []).filter(rows.indices.contains).map { identity(rows[$0]) }
         rows = grid.rows
         table?.reloadData()
-        table?.selectRowIndexes(selected.filteredIndexSet { $0 < rows.count }, byExtendingSelection: false)
+        let again = IndexSet(rows.indices.filter { selected.contains(identity(rows[$0])) })
+        table?.selectRowIndexes(again, byExtendingSelection: false)
+    }
+
+    /// The row's key cells, or the whole row when it has no key.
+    private func identity(_ row: EditRow) -> EditRow {
+        guard case .existing(let cells) = row, let key = grid.editing?.shape.key else { return row }
+        return .existing(key.filter(cells.indices.contains).map { cells[$0] })
     }
 
     /// Wide enough for the header and the first rows, within limits.
@@ -172,8 +183,12 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         let deleted = grid.editing.map { $0.buffer.isDeleted(row: gridRow, in: $0.shape) } ?? false
         let field = view.textField!
         field.delegate = self
+        // An attributed string carries its own line breaking, whatever the field says.
+        let oneLine = NSMutableParagraphStyle()
+        oneLine.lineBreakMode = .byTruncatingTail
         var attributes: [NSAttributedString.Key: Any] = [
             .font: Self.font,
+            .paragraphStyle: oneLine,
             .foregroundColor: display.isPlaceholder ? NSColor.tertiaryLabelColor : .labelColor,
         ]
         if deleted { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
@@ -183,11 +198,6 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             : { if case .draft = gridRow { .systemGreen } else { nil } }()
         view.layer?.backgroundColor = tint?.withAlphaComponent(0.25).cgColor
         view.toolTip = changed ? original.map { "On the server: \($0.text)" } : nil
-
-        if row == grid.result.rows.count - 1, let onNearEnd = grid.onNearEnd {
-            // Not while the table is still laying out.
-            DispatchQueue.main.async(execute: onNearEnd)
-        }
         return view
     }
 

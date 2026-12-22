@@ -112,3 +112,22 @@ async fn a_timed_out_exchange_gives_up_the_connection() {
     let e = s.databases().await.unwrap_err();
     assert!(matches!(e, CoreError::ConnectionLost { .. }), "{e:?}");
 }
+
+#[tokio::test]
+#[ignore]
+async fn counts_rows_with_the_same_guards_as_browsing() {
+    let db = common::unique_db();
+    common::execute(&[
+        &format!("DROP DATABASE IF EXISTS {db}"),
+        &format!("CREATE DATABASE {db}"),
+        &format!("CREATE TABLE {db}.n (id INT PRIMARY KEY)"),
+        &format!("INSERT INTO {db}.n SELECT seq FROM {db}.seq_1_to_1234"),
+    ])
+    .await;
+    let s = common::session().await;
+    assert_eq!(s.count(db.clone(), "n".into(), None).await.unwrap(), 1234);
+    assert_eq!(s.count(db.clone(), "n".into(), Some("id <= 10 -- ten".into())).await.unwrap(), 10);
+    for filter in ["1); DELETE FROM n; -- ", "1); DROP TABLE n; SELECT (1"] {
+        assert!(s.count(db.clone(), "n".into(), Some(filter.into())).await.is_err(), "{filter}");
+    }
+}

@@ -10,7 +10,7 @@ struct EditableGrid: View {
     var showsDrafts = false
     var sort: Sort?
     var onSort: (@MainActor (String) -> Void)?
-    var onNearEnd: (@MainActor () -> Void)?
+    var page = 0
     /// Set to ask for the pending changes to be applied.
     @Binding var applies: Bool
     @State private var reviewing = false
@@ -19,7 +19,7 @@ struct EditableGrid: View {
     var body: some View {
         let shape = TableShape(result)
         VStack(spacing: 6) {
-            DataGrid(result: result, editing: shape.map(editing), sort: sort, onSort: onSort, onNearEnd: onNearEnd)
+            DataGrid(result: result, editing: shape.map(editing), sort: sort, onSort: onSort, page: page)
             if let failure = session.applyFailure {
                 HStack {
                     ErrorStrip(text: failure.message) { session.applyFailure = nil }
