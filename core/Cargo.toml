@@ -1,0 +1,12 @@
+[package]
+name = "bamboo-core"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[dependencies]
+thiserror = "2.0.21"
+tokio = { version = "1.55.0", features = ["net", "time", "rt-multi-thread", "macros"] }
+uniffi = { version = "0.33.0", features = ["tokio", "cli"] }
