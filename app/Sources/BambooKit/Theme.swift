@@ -1,0 +1,41 @@
+import Foundation
+
+public struct RGB: Equatable, Sendable {
+    public let r, g, b: Double
+
+    public static let black = RGB(r: 0, g: 0, b: 0)
+    public static let white = RGB(r: 1, g: 1, b: 1)
+
+    public init(r: Double, g: Double, b: Double) {
+        self.r = r
+        self.g = g
+        self.b = b
+    }
+
+    /// Accepts `#RRGGBB` or `RRGGBB`.
+    public init?(hex: String) {
+        let digits = hex.hasPrefix("#") ? hex.dropFirst() : Substring(hex)
+        guard digits.count == 6, digits.allSatisfy(\.isHexDigit), let value = Int(digits, radix: 16) else { return nil }
+        self.init(r: Double(value >> 16 & 0xFF) / 255, g: Double(value >> 8 & 0xFF) / 255, b: Double(value & 0xFF) / 255)
+    }
+
+    /// WCAG relative luminance.
+    public var relativeLuminance: Double {
+        func linear(_ c: Double) -> Double { c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
+
+    public func contrast(with other: RGB) -> Double {
+        let (a, b) = (relativeLuminance, other.relativeLuminance)
+        return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+    }
+
+    /// Black or white, whichever contrasts more.
+    public var readableText: RGB {
+        contrast(with: .black) >= contrast(with: .white) ? .black : .white
+    }
+}
+
+public enum Palette {
+    public static let groupColors = ["#6FB35A", "#E5534B", "#E0A63A", "#5AA9E6", "#B48AE8", "#E87FB0"]
+}
