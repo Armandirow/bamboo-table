@@ -16,3 +16,11 @@ func readableTextMeetsContrast(hex: String) throws {
 func badHexReturnsNil(hex: String) {
     #expect(RGB(hex: hex) == nil)
 }
+
+@Test(arguments: ["#FFFF00", "#FFFFFF", "#000000", "#101080", "#6FB35A"], [RGB.white, RGB(r: 0.07, g: 0.08, b: 0.07)])
+func groupColoredTextStaysLegible(hex: String, background: RGB) throws {
+    let color = try #require(RGB(hex: hex))
+    let text = color.legible(on: background)
+    #expect(text.contrast(with: background) >= 4.5)
+    if color.contrast(with: background) >= 4.5 { #expect(text == color) }
+}

@@ -34,6 +34,17 @@ public struct RGB: Equatable, Sendable {
     public var readableText: RGB {
         contrast(with: .black) >= contrast(with: .white) ? .black : .white
     }
+
+    /// This colour, shifted towards black or white only as far as needed to read on `background`.
+    public func legible(on background: RGB) -> RGB {
+        let target = background.readableText
+        for step in 0...20 {
+            let t = Double(step) / 20
+            let mixed = RGB(r: r + (target.r - r) * t, g: g + (target.g - g) * t, b: b + (target.b - b) * t)
+            if mixed.contrast(with: background) >= 4.5 { return mixed }
+        }
+        return target
+    }
 }
 
 public enum Palette {

@@ -1,0 +1,70 @@
+import BambooKit
+import SwiftUI
+
+struct MainView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let group = model.workspace.activeGroup
+        let accent = group.map { Color(RGB.of($0)) }
+
+        VStack(spacing: 0) {
+            titleBar(group)
+                .background((accent ?? .gray).opacity(accent == nil ? 0.08 : 0.26))
+            if let group, group.showsBanner {
+                GroupBanner(group: group)
+            }
+            if model.workspace.groups.isEmpty {
+                emptyState
+            } else {
+                HStack(spacing: 0) {
+                    SidebarView()
+                        .frame(width: 240)
+                    Divider()
+                    if let tab = model.workspace.activeTab {
+                        TabContentView(tab: tab).id(tab.id)
+                    } else {
+                        ContentUnavailableView("No tab open", systemImage: "rectangle.stack",
+                                               description: Text("Use ＋ on a group to open one."))
+                    }
+                }
+            }
+        }
+        .background((accent ?? .clear).opacity(0.07))
+        .background(Color(nsColor: .windowBackgroundColor))
+        .overlay { Rectangle().strokeBorder(accent ?? .clear, lineWidth: 2).allowsHitTesting(false) }
+        .ignoresSafeArea()
+        .alert("BambooTable", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text(model.notice ?? "")
+        }
+    }
+
+    private func titleBar(_ group: ConnectionGroup?) -> some View {
+        HStack {
+            Text("🎋 BambooTable").fontWeight(.bold)
+            if let group, let tab = model.workspace.activeTab {
+                Text("\(group.name) / \(tab.title)").foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+        }
+        .padding(.leading, 80) // clear of the window buttons
+        .padding(.trailing, 12)
+        .frame(height: 38)
+    }
+
+    private var emptyState: some View {
+        ContentUnavailableView {
+            Label("Welcome to BambooTable", systemImage: "leaf")
+        } description: {
+            Text("Groups keep your connections and tabs apart, for example Local and Production.")
+        } actions: {
+            Button("New group") {
+                model.mutate { $0.addGroup(name: "Local", colorHex: Palette.groupColors[0]) }
+            }
+            .buttonStyle(.borderedProminent)
+        }
+        .frame(maxHeight: .infinity)
+    }
+}
