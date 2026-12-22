@@ -140,3 +140,11 @@ struct Fixture {
     let back = try JSONDecoder().decode(Workspace.self, from: JSONEncoder().encode(f.ws))
     #expect(back == f.ws)
 }
+
+@Test func renamingConnectionRenamesTabsStillCarryingItsName() {
+    var f = Fixture()
+    let tab = f.ws.openTab(f.localDB.id)!
+    f.localDB.name = "shop2"
+    f.ws.saveConnection(f.localDB)
+    #expect(f.ws.tabs.first { $0.id == tab }?.title == "shop2")
+}

@@ -4,6 +4,7 @@ import SwiftUI
 struct GroupCard: View {
     let group: ConnectionGroup
     @Environment(AppModel.self) private var model
+    @Environment(UIState.self) private var ui
     @Environment(\.colorScheme) private var scheme
 
     private var isActive: Bool { model.workspace.activeGroup?.id == group.id }
@@ -52,15 +53,18 @@ struct GroupCard: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 10)
         .background(isActive ? Color(color) : .clear)
+        .contextMenu { groupActions }
     }
 
     private var addMenu: some View {
         Menu {
-            ForEach(model.workspace.connections.filter { $0.groupID == group.id }) { connection in
+            ForEach(connections) { connection in
                 Button("\(connection.engine.badge)  \(connection.name)") {
                     model.mutate { _ = $0.openTab(connection.id) }
                 }
             }
+            if !connections.isEmpty { Divider() }
+            groupActions
         } label: {
             Image(systemName: "plus")
         }
@@ -69,12 +73,38 @@ struct GroupCard: View {
         .menuIndicator(.hidden)
         .fixedSize()
     }
+
+    private var connections: [Connection] {
+        model.workspace.connections.filter { $0.groupID == group.id }
+    }
+
+    @ViewBuilder private var groupActions: some View {
+        Button("New connection…") {
+            ui.sheet = .connection(ConnectionDraft(groupID: group.id), isNew: true)
+        }
+        if !connections.isEmpty {
+            Menu("Edit connection") {
+                ForEach(connections) { connection in
+                    Button(connection.name) { ui.sheet = .connection(ConnectionDraft(connection), isNew: false) }
+                }
+            }
+            Menu("Delete connection") {
+                ForEach(connections) { connection in
+                    Button(connection.name) { ui.pendingDelete = .connection(connection) }
+                }
+            }
+        }
+        Divider()
+        Button("Group settings…") { ui.sheet = .groupSettings(group) }
+        Button("Delete group…") { ui.pendingDelete = .group(group) }
+    }
 }
 
 struct TabRow: View {
     let tab: WorkspaceTab
     let tint: Color
     @Environment(AppModel.self) private var model
+    @Environment(UIState.self) private var ui
     @State private var hovering = false
 
     private var isSelected: Bool { model.workspace.activeTabID == tab.id }
@@ -108,6 +138,10 @@ struct TabRow: View {
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Close tab") { model.mutate { $0.closeTab(tab.id) } }
+            if let connection = model.workspace.connection(tab.connectionID) {
+                Button("Edit connection…") { ui.sheet = .connection(ConnectionDraft(connection), isNew: false) }
+                Button("Delete connection…") { ui.pendingDelete = .connection(connection) }
+            }
         }
     }
 }

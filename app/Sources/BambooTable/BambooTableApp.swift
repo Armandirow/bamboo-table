@@ -16,11 +16,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct BambooTableApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
+    @State private var ui = UIState()
 
     var body: some Scene {
         Window("BambooTable", id: "main") {
             MainView()
                 .environment(delegate.model)
+                .environment(ui)
                 .frame(minWidth: 760, minHeight: 480)
         }
         .windowStyle(.hiddenTitleBar)

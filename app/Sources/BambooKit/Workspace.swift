@@ -55,7 +55,11 @@ public struct Workspace: Codable, Equatable, Sendable {
     public mutating func saveConnection(_ connection: Connection) {
         guard groups.contains(where: { $0.id == connection.groupID }) else { return }
         if let index = connections.firstIndex(where: { $0.id == connection.id }) {
+            let oldName = connections[index].name
             connections[index] = connection
+            for i in tabs.indices where tabs[i].connectionID == connection.id && tabs[i].title == oldName {
+                tabs[i].title = connection.name
+            }
         } else {
             connections.append(connection)
         }

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SidebarView: View {
     @Environment(AppModel.self) private var model
+    @Environment(UIState.self) private var ui
 
     var body: some View {
         ScrollView {
@@ -13,6 +14,7 @@ struct SidebarView: View {
                 Button("＋ New group") {
                     let color = Palette.groupColors[model.workspace.groups.count % Palette.groupColors.count]
                     model.mutate { $0.addGroup(name: "New group", colorHex: color) }
+                    if let group = model.workspace.groups.last { ui.sheet = .groupSettings(group) }
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)

@@ -3,8 +3,10 @@ import SwiftUI
 
 struct MainView: View {
     @Environment(AppModel.self) private var model
+    @Environment(UIState.self) private var ui
 
     var body: some View {
+        @Bindable var ui = ui
         let group = model.workspace.activeGroup
         let accent = group.map { Color(RGB.of($0)) }
 
@@ -34,10 +36,43 @@ struct MainView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .overlay { Rectangle().strokeBorder(accent ?? .clear, lineWidth: 2).allowsHitTesting(false) }
         .ignoresSafeArea()
+        .sheet(item: $ui.sheet) { route in
+            switch route {
+            case .groupSettings(let group): GroupSettingsSheet(group: group)
+            case .connection(let draft, let isNew): ConnectionSheet(draft: draft, isNew: isNew)
+            }
+        }
+        .confirmationDialog(deleteTitle, isPresented: Binding(get: { ui.pendingDelete != nil },
+                                                              set: { if !$0 { ui.pendingDelete = nil } }),
+                            presenting: ui.pendingDelete) { pending in
+            Button("Delete", role: .destructive) {
+                switch pending {
+                case .group(let group): model.deleteGroup(group.id)
+                case .connection(let connection): model.deleteConnection(connection.id)
+                }
+            }
+        } message: { pending in
+            switch pending {
+            case .group(let group):
+                Text(deleteWarning(openTabs: model.openTabCount(group: group.id),
+                                   "Its connections and saved passwords are removed."))
+            case .connection(let connection):
+                Text(deleteWarning(openTabs: model.openTabCount(connection: connection.id),
+                                   "Its saved password is removed."))
+            }
+        }
         .alert("BambooTable", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("OK") {}
         } message: {
             Text(model.notice ?? "")
+        }
+    }
+
+    private var deleteTitle: String {
+        switch ui.pendingDelete {
+        case .group(let group): "Delete group “\(group.name)”?"
+        case .connection(let connection): "Delete connection “\(connection.name)”?"
+        case nil: ""
         }
     }
 
