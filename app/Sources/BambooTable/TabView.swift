@@ -6,6 +6,17 @@ struct TabContentView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        if let session = model.session(for: tab.id) {
+            MariaTabView(session: session)
+                .id(ObjectIdentifier(session))
+                .task(id: ObjectIdentifier(session)) { await session.connect() }
+        } else {
+            scratchpad
+        }
+    }
+
+    /// Engines without support yet keep a plain text area.
+    private var scratchpad: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let connection = model.workspace.connection(tab.connectionID) {
                 HStack {

@@ -111,6 +111,13 @@ public struct Workspace: Codable, Equatable, Sendable {
         tabs[index].text = text
     }
 
+    public mutating func setView(database: String?, table: String?, mode: ViewMode, tab id: UUID) {
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        tabs[index].database = database
+        tabs[index].table = table
+        tabs[index].mode = mode
+    }
+
     // MARK: Removal
 
     private mutating func removeConnections(_ ids: Set<UUID>) {

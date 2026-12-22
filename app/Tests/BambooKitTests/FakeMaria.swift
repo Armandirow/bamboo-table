@@ -1,0 +1,72 @@
+import BambooCore
+import Foundation
+import Synchronization
+@testable import BambooKit
+
+/// Records calls and answers from canned data.
+final class FakeMaria: MariaService {
+    struct Log: Sendable {
+        var connects = 0
+        var closes = 0
+        var runs: [(String, Access)] = []
+        var browses: [(table: String, filter: String?, sort: Sort?, offset: Int)] = []
+        var applied: [[RowChange]] = []
+    }
+
+    let log = Mutex(Log())
+    let failure = Mutex<CoreError?>(nil)
+    let result = Mutex(FakeMaria.people)
+
+    static let people = QueryResult(
+        columns: ["id", "name"].map { ResultColumn(name: $0, typeName: "var_string", source: nil) },
+        rows: [[.text(value: "1", truncated: false), .text(value: "one", truncated: false)],
+               [.text(value: "2", truncated: false), .null]],
+        capped: false, affectedRows: 0, elapsedMs: 1,
+        target: .editable(database: "shop", table: "people", key: [0], editable: [true, true]))
+
+    var connector: MariaConnector {
+        { [self] _ in
+            log.withLock { $0.connects += 1 }
+            try check()
+            return self
+        }
+    }
+
+    private func check() throws {
+        if let error = failure.withLock({ $0 }) { throw error }
+    }
+
+    func databases() async throws -> [String] { try check(); return ["information_schema", "shop"] }
+    func tables(_ database: String) async throws -> [TableInfo] {
+        try check()
+        return [TableInfo(name: "people", kind: .table, engine: "InnoDB", approxRows: 2)]
+    }
+    func structure(database: String, table: String) async throws -> TableStructure {
+        try check()
+        return TableStructure(columns: [], indexes: [])
+    }
+    func run(_ sql: String, access: Access) async throws -> QueryResult {
+        log.withLock { $0.runs.append((sql, access)) }
+        try check()
+        return result.withLock { $0 }
+    }
+    func browse(database: String, table: String, filter: String?, sort: Sort?, offset: Int) async throws -> QueryResult {
+        log.withLock { $0.browses.append((table, filter, sort, offset)) }
+        try check()
+        return result.withLock { $0 }
+    }
+    func cancel() async {}
+    func apply(_ changes: [RowChange]) async throws {
+        try check()
+        log.withLock { $0.applied.append(changes) }
+    }
+    func close() async { log.withLock { $0.closes += 1 } }
+}
+
+let testConfig = MariaConfig(host: "h", port: 3306, user: "u", password: nil, database: nil, tls: false, tunnel: nil)
+
+@MainActor func connectedSession(_ fake: FakeMaria, confirms: Bool = false) async -> TabSession {
+    let session = TabSession(config: testConfig, connector: fake.connector, confirmsWrites: { confirms })
+    await session.connect()
+    return session
+}

@@ -54,10 +54,10 @@ struct ConnectionSheet: View {
                 }
                 HStack {
                     Button("Test connection") { test() }
-                        .disabled(testing || draft.usesTunnel || draft.portValue == nil)
+                        .disabled(testing || draft.portValue == nil || (draft.usesTunnel && draft.engine != .mariadb) || draft.connection() == nil)
                     if testing { ProgressView().controlSize(.small) }
-                    if draft.usesTunnel {
-                        Text("Tunnel testing arrives with MariaDB support").font(.callout).foregroundStyle(.secondary)
+                    if draft.usesTunnel && draft.engine != .mariadb {
+                        Text("Tunnel testing works for MariaDB only so far").font(.callout).foregroundStyle(.secondary)
                     } else if let testResult {
                         Text(testResult).font(.callout).lineLimit(2)
                     }
@@ -71,29 +71,35 @@ struct ConnectionSheet: View {
             .padding()
         }
         .frame(width: 520, height: 620)
-        .onChange(of: [draft.host, draft.port]) { testResult = nil }
+        .onChange(of: draft) { testResult = nil }
+        .onChange(of: password) { testResult = nil }
     }
 
+    /// MariaDB logs in, through the tunnel if any; other engines only check the port.
     private func test() {
-        guard let port = draft.portValue.flatMap(UInt16.init(exactly:)) else { return }
-        let (host, portText) = (draft.host, draft.port)
+        guard let connection = draft.connection() else { return }
+        let tested = (draft, password)
+        let typed = removePassword ? "" : password
+        let secret = typed.isEmpty && !removePassword ? model.storedPassword(connection.id) : typed
         testing = true
         testResult = nil
         Task {
-            let result: String
-            do {
-                let ms = try await checkEndpoint(host: host, port: port, timeoutMs: 5000)
-                result = "Reachable (\(ms) ms)"
-            } catch CoreError.Timeout {
-                result = "No answer within 5 seconds"
-            } catch CoreError.Unreachable(let message), CoreError.InvalidInput(let message) {
-                result = message
-            } catch {
-                result = error.localizedDescription
-            }
+            let result = connection.engine == .mariadb
+                ? await model.testLogin(connection, password: secret)
+                : await reachability(connection)
             testing = false
             // The fields may have changed while we waited.
-            if host == draft.host, portText == draft.port { testResult = result }
+            if tested == (draft, password) { testResult = result }
+        }
+    }
+
+    private func reachability(_ connection: Connection) async -> String {
+        guard let port = UInt16(exactly: connection.port) else { return "Invalid port" }
+        do {
+            let ms = try await checkEndpoint(host: connection.host, port: port, timeoutMs: 5000)
+            return "Reachable (\(ms) ms)"
+        } catch {
+            return message(of: error)
         }
     }
 

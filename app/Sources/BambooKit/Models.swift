@@ -81,11 +81,20 @@ public struct Connection: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+/// Which part of a table tab is showing.
+public enum ViewMode: String, Codable, CaseIterable, Sendable {
+    case structure, content, query
+}
+
 public struct WorkspaceTab: Identifiable, Codable, Equatable, Sendable {
     public let id: UUID
     public let connectionID: UUID
     public var title: String
     public var text: String
+    // Optional so that files saved without them still load.
+    public var database: String?
+    public var table: String?
+    public var mode: ViewMode?
 
     public init(id: UUID = UUID(), connectionID: UUID, title: String, text: String = "") {
         self.id = id
