@@ -1,8 +1,10 @@
+import AppKit
 import BambooKit
 import SwiftUI
 
 struct ContentPane: View {
     @Bindable var session: TabSession
+    @State private var applies = false
 
     var body: some View {
         if session.table == nil {
@@ -21,9 +23,19 @@ struct ContentPane: View {
                         .keyboardShortcut("r")
                 }
                 if let content = session.content {
-                    DataGrid(result: content, sort: session.sort,
-                             onSort: { column in Task { await session.sort(by: column) } },
-                             onNearEnd: { Task { await session.loadMore() } })
+                    EditableGrid(session: session, result: content, showsDrafts: true, sort: session.sort,
+                                 onSort: { column in Task { await session.sort(by: column) } },
+                                 onNearEnd: { Task { await session.loadMore() } },
+                                 applies: $applies)
+                        // ⌘↩ applies here; the query view gives the same keys to Run.
+                        .background {
+                            Button("") {
+                                NSApp.keyWindow?.makeFirstResponder(nil)
+                                applies = true
+                            }
+                            .keyboardShortcut(.return, modifiers: .command)
+                            .opacity(0)
+                        }
                 } else if session.isLoading {
                     ProgressView().frame(maxHeight: .infinity)
                 } else {
@@ -39,6 +51,9 @@ struct ContentPane: View {
             Text("\(session.content?.rows.count ?? 0) rows loaded")
             if session.isLoading { ProgressView().controlSize(.small) }
             Spacer()
+            if let shape = session.content.flatMap(TableShape.init) {
+                Button("Add row", systemImage: "plus") { session.addRow(in: shape) }
+            }
         }
         .font(.callout)
         .foregroundStyle(.secondary)

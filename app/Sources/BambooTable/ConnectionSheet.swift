@@ -12,6 +12,8 @@ struct ConnectionSheet: View {
     @State private var testing = false
     @State private var testResult: String?
 
+    @State private var confirmingDiscard = false
+
     var body: some View {
         VStack(spacing: 0) {
             Form {
@@ -71,6 +73,11 @@ struct ConnectionSheet: View {
             .padding()
         }
         .frame(width: 520, height: 620)
+        .confirmationDialog("Discard unwritten changes?", isPresented: $confirmingDiscard) {
+            Button("Save and discard", role: .destructive) { save(discarding: true) }
+        } message: {
+            Text("Tabs of this connection hold edits that were never written. Saving reconnects them and drops the edits.")
+        }
         .onChange(of: draft) { testResult = nil }
         .onChange(of: password) { testResult = nil }
     }
@@ -103,9 +110,15 @@ struct ConnectionSheet: View {
         }
     }
 
-    private func save() {
+    private func save(discarding: Bool = false) {
         guard let connection = draft.connection() else { return }
         let newPassword: String? = removePassword ? "" : (password.isEmpty ? nil : password)
+        // A changed connection starts a new session, which would drop unwritten edits.
+        let changed = newPassword != nil || model.workspace.connection(connection.id) != connection
+        if !discarding, changed, model.pendingChanges(connection: connection.id) > 0 {
+            confirmingDiscard = true
+            return
+        }
         model.save(connection, password: newPassword)
         if isNew {
             model.mutate { _ = $0.openTab(connection.id) }

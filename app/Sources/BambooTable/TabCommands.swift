@@ -20,7 +20,7 @@ struct TabCommands: Commands {
             .disabled(ui.sheet != nil || model.workspace.activeTab == nil)
             Button("Close tab") {
                 if ui.sheet == nil, let id = model.workspace.activeTabID, NSApp.keyWindow?.identifier?.rawValue.hasPrefix("main") == true {
-                    model.mutate { $0.closeTab(id) }
+                    model.requestClose(id)
                 } else {
                     NSApp.keyWindow?.performClose(nil)
                 }

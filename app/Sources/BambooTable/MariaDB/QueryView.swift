@@ -1,3 +1,4 @@
+import AppKit
 import BambooKit
 import SwiftUI
 
@@ -6,6 +7,7 @@ struct QueryView: View {
     let tabID: UUID
     @Environment(AppModel.self) private var model
     @State private var selection = NSRange(location: 0, length: 0)
+    @State private var applies = false
 
     private var text: Binding<String> {
         Binding { model.workspace.tabs.first { $0.id == tabID }?.text ?? "" }
@@ -18,7 +20,7 @@ struct QueryView: View {
                 SQLEditor(text: text, selection: $selection)
                     .clipShape(.rect(cornerRadius: 8))
                 HStack {
-                    Button("Run  ⌘↩") { Task { await session.run(sql: text.wrappedValue, selection: selection) } }
+                    Button("Run  ⌘↩") { run() }
                         .keyboardShortcut(.return, modifiers: .command)
                         .buttonStyle(.borderedProminent)
                         .disabled(session.isRunning)
@@ -44,6 +46,15 @@ struct QueryView: View {
         }
     }
 
+    /// With the result grid focused, ⌘↩ applies its changes instead of running the query.
+    private func run() {
+        if NSApp.keyWindow?.firstResponder is GridTableView, session.pendingCount > 0 {
+            applies = true
+        } else {
+            Task { await session.run(sql: text.wrappedValue, selection: selection) }
+        }
+    }
+
     @ViewBuilder private var results: some View {
         if let error = session.queryError {
             VStack {
@@ -54,7 +65,7 @@ struct QueryView: View {
             if result.columns.isEmpty {
                 ContentUnavailableView("\(result.affectedRows) rows affected", systemImage: "checkmark.circle")
             } else {
-                DataGrid(result: result)
+                EditableGrid(session: session, result: result, applies: $applies)
             }
         } else {
             ContentUnavailableView("⌘↩ runs the statement at the cursor", systemImage: "terminal")

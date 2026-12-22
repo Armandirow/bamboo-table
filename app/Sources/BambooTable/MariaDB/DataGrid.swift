@@ -3,20 +3,41 @@ import BambooCore
 import BambooKit
 import SwiftUI
 
+/// What the grid needs to let rows be changed.
+struct GridEditing {
+    var shape: TableShape
+    var buffer: EditBuffer
+    var showsDrafts: Bool
+    var set: @MainActor (EditRow, Int, String?) -> Void
+    var delete: @MainActor ([EditRow]) -> Void
+}
+
 /// The rows of a result in an `NSTableView`, which stays quick with many of them.
 struct DataGrid: NSViewRepresentable {
     let result: QueryResult
+    var editing: GridEditing?
     var sort: Sort?
     var onSort: (@MainActor (String) -> Void)?
     var onNearEnd: (@MainActor () -> Void)?
 
+    var rows: [EditRow] {
+        let existing = result.rows.map(EditRow.existing)
+        guard let editing, editing.showsDrafts else { return existing }
+        return existing + editing.buffer.drafts.map { EditRow.draft($0.id) }
+    }
+
     func makeCoordinator() -> GridCoordinator { GridCoordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
+        Self.makeScrollView(context.coordinator)
+    }
+
+    /// Apart from `makeNSView` so that tests can build the grid.
+    @MainActor static func makeScrollView(_ coordinator: GridCoordinator) -> NSScrollView {
         let table = GridTableView()
-        table.coordinator = context.coordinator
-        table.dataSource = context.coordinator
-        table.delegate = context.coordinator
+        table.coordinator = coordinator
+        table.dataSource = coordinator
+        table.delegate = coordinator
         table.usesAlternatingRowBackgroundColors = true
         table.allowsMultipleSelection = true
         table.allowsColumnReordering = false
@@ -24,39 +45,76 @@ struct DataGrid: NSViewRepresentable {
         table.gridStyleMask = [.solidVerticalGridLineMask]
         table.rowHeight = 22
         table.style = .plain
+        table.target = coordinator
+        table.doubleAction = #selector(GridCoordinator.doubleClicked)
+        table.menu = NSMenu()
+        table.menu?.delegate = coordinator
 
         let scroll = NSScrollView()
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
+        coordinator.table = table
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let table = scroll.documentView as? GridTableView else { return }
-        context.coordinator.update(table, to: self)
+        context.coordinator.update(to: self)
     }
 }
 
 final class GridTableView: NSTableView {
     weak var coordinator: GridCoordinator?
 
-    @objc func copy(_ sender: Any?) { coordinator?.copySelection(of: self) }
+    @objc func copy(_ sender: Any?) { coordinator?.copySelection() }
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 36, 76: coordinator?.editSelection()
+        case 51, 117: coordinator?.deleteSelection()
+        default: super.keyDown(with: event)
+        }
+    }
+
+    /// The view reports which cell was clicked, so the field itself must not start editing.
+    override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool {
+        responder is NSTextField ? false : super.validateProposedFirstResponder(responder, for: event)
+    }
 }
 
 @MainActor
-final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSMenuDelegate {
+    /// The cell being typed in. The row is kept by value: rows may move meanwhile.
+    private struct Session {
+        let row: EditRow
+        let rowIndex: Int
+        let column: Int
+        let field: NSTextField
+        var typed = false
+        var cancelled = false
+    }
+
+    weak var table: GridTableView?
     private var grid: DataGrid
+    private var rows: [EditRow]
+    private var session: Session?
+    private var needsReload = false
     private static let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
 
-    init(_ grid: DataGrid) { self.grid = grid }
+    init(_ grid: DataGrid) {
+        self.grid = grid
+        rows = grid.rows
+    }
 
-    func update(_ table: GridTableView, to new: DataGrid) {
+    func update(to new: DataGrid) {
+        guard let table else { return }
         let old = grid
         grid = new
         let names = new.result.columns.map(\.name)
         if table.tableColumns.map(\.title) != names {
+            session = nil
+            rows = new.rows
             table.tableColumns.reversed().forEach(table.removeTableColumn)
             for (index, name) in names.enumerated() {
                 let column = NSTableColumn(identifier: .init(String(index)))
@@ -67,8 +125,9 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             }
             table.reloadData()
             table.scrollRowToVisible(0)
-        } else if old.result.rows != new.result.rows {
-            table.reloadData()
+        } else if old.result.rows != new.result.rows || old.editing?.buffer != new.editing?.buffer {
+            // Reloading would throw away what is being typed.
+            if session == nil { reload() } else { needsReload = true }
         }
         for (index, column) in table.tableColumns.enumerated() {
             let sorted = new.sort.map { $0.column == names[index] } ?? false
@@ -77,21 +136,53 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         }
     }
 
+    private func reload() {
+        needsReload = false
+        let selected = table?.selectedRowIndexes ?? []
+        rows = grid.rows
+        table?.reloadData()
+        table?.selectRowIndexes(selected.filteredIndexSet { $0 < rows.count }, byExtendingSelection: false)
+    }
+
     /// Wide enough for the header and the first rows, within limits.
     private func width(of column: Int, named name: String) -> CGFloat {
         let longest = grid.result.rows.prefix(50).map { CellDisplay($0[column]).text.count }.max() ?? 0
         return min(max(CGFloat(max(longest, name.count)) * 7.4 + 20, 60), 340)
     }
 
-    func numberOfRows(in tableView: NSTableView) -> Int { grid.result.rows.count }
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+    private func display(_ row: EditRow, _ column: Int) -> (CellDisplay, changed: Bool, original: CellDisplay?) {
+        let original: CellDisplay? = if case .existing(let cells) = row { CellDisplay(cells[column]) } else { nil }
+        if let editing = grid.editing, let pending = editing.buffer.pending(row: row, column: column, in: editing.shape) {
+            let cell: Cell = pending.map { .text(value: $0, truncated: false) } ?? .null
+            return (CellDisplay(cell), true, original)
+        }
+        return (original ?? CellDisplay(text: "default", isPlaceholder: true), false, original)
+    }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard let tableColumn, let column = Int(tableColumn.identifier.rawValue) else { return nil }
+        guard let tableColumn, let column = Int(tableColumn.identifier.rawValue), rows.indices.contains(row) else {
+            return nil
+        }
         let identifier = NSUserInterfaceItemIdentifier("cell")
         let view = tableView.makeView(withIdentifier: identifier, owner: nil) as? NSTableCellView ?? makeCell(identifier)
-        let display = CellDisplay(grid.result.rows[row][column])
-        view.textField?.stringValue = display.text
-        view.textField?.textColor = display.isPlaceholder ? .tertiaryLabelColor : .labelColor
+        let gridRow = rows[row]
+        let (display, changed, original) = display(gridRow, column)
+        let deleted = grid.editing.map { $0.buffer.isDeleted(row: gridRow, in: $0.shape) } ?? false
+        let field = view.textField!
+        field.delegate = self
+        var attributes: [NSAttributedString.Key: Any] = [
+            .font: Self.font,
+            .foregroundColor: display.isPlaceholder ? NSColor.tertiaryLabelColor : .labelColor,
+        ]
+        if deleted { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+        field.attributedStringValue = NSAttributedString(string: display.text, attributes: attributes)
+        view.wantsLayer = true
+        let tint: NSColor? = deleted ? .systemRed : changed ? .systemOrange
+            : { if case .draft = gridRow { .systemGreen } else { nil } }()
+        view.layer?.backgroundColor = tint?.withAlphaComponent(0.25).cgColor
+        view.toolTip = changed ? original.map { "On the server: \($0.text)" } : nil
 
         if row == grid.result.rows.count - 1, let onNearEnd = grid.onNearEnd {
             // Not while the table is still laying out.
@@ -121,10 +212,155 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         grid.onSort?(tableColumn.title)
     }
 
-    func copySelection(of table: NSTableView) {
-        let rows = table.selectedRowIndexes.compactMap { grid.result.rows.indices.contains($0) ? grid.result.rows[$0] : nil }
-        guard !rows.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(tsv(rows), forType: .string)
+    // MARK: Editing
+
+    private func canEdit(_ row: EditRow, _ column: Int) -> Bool {
+        guard let editing = grid.editing, !editing.buffer.isDeleted(row: row, in: editing.shape) else { return false }
+        return switch row {
+        case .existing(let cells): editing.shape.canEdit(cells, column: column)
+        case .draft: editing.shape.editable[column]
+        }
     }
+
+    @objc func doubleClicked() {
+        guard let table, table.clickedRow >= 0, table.clickedColumn >= 0 else { return }
+        beginEditing(row: table.clickedRow, column: table.clickedColumn)
+    }
+
+    func editSelection() {
+        guard let table, let row = table.selectedRowIndexes.first else { return }
+        let column = (0..<table.numberOfColumns).first { canEdit(rows[row], $0) }
+        if let column { beginEditing(row: row, column: column) }
+    }
+
+    func beginEditing(row: Int, column: Int) {
+        guard let table, rows.indices.contains(row), canEdit(rows[row], column),
+              let view = table.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTableCellView,
+              let field = view.textField else { return }
+        table.scrollRowToVisible(row)
+        table.scrollColumnToVisible(column)
+        let gridRow = rows[row]
+        // The value itself, not the way it is shown.
+        var value = ""
+        if let editing = grid.editing, let pending = editing.buffer.pending(row: gridRow, column: column, in: editing.shape) {
+            value = pending ?? ""
+        } else if case .existing(let cells) = gridRow, case .text(let text, _) = cells[column] {
+            value = text
+        }
+        field.isEditable = true
+        field.isSelectable = true
+        field.stringValue = value
+        field.textColor = .labelColor
+        field.drawsBackground = true
+        field.backgroundColor = .textBackgroundColor
+        session = Session(row: gridRow, rowIndex: row, column: column, field: field)
+        table.window?.makeFirstResponder(field)
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        session?.typed = true
+    }
+
+    /// Losing the focus for any reason applies the value; only Escape drops it.
+    func controlTextDidEndEditing(_ notification: Notification) {
+        guard let done = session, notification.object as? NSTextField === done.field else { return }
+        session = nil
+        done.field.isEditable = false
+        done.field.isSelectable = false
+        done.field.drawsBackground = false
+        // An untouched NULL or default stays what it was.
+        if done.typed, !done.cancelled {
+            grid.editing?.set(done.row, done.column, done.field.stringValue)
+        }
+        needsReload = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, session == nil, needsReload else { return }
+            reload()
+        }
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+        guard let current = session else { return false }
+        switch command {
+        case #selector(NSResponder.insertNewline(_:)):
+            table?.window?.makeFirstResponder(table)
+        case #selector(NSResponder.cancelOperation(_:)):
+            session?.cancelled = true
+            textView.string = control.stringValue
+            control.abortEditing()
+            session = nil
+            current.field.isEditable = false
+            current.field.drawsBackground = false
+            reload()
+            table?.window?.makeFirstResponder(table)
+        case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
+            let step = command == #selector(NSResponder.insertTab(_:)) ? 1 : -1
+            var column = current.column + step
+            table?.window?.makeFirstResponder(table)
+            while let table, (0..<table.numberOfColumns).contains(column) {
+                if canEdit(rows[current.rowIndex], column) {
+                    // After the pending reload has run.
+                    DispatchQueue.main.async { [weak self] in
+                        self?.beginEditing(row: current.rowIndex, column: column)
+                    }
+                    break
+                }
+                column += step
+            }
+        default:
+            return false
+        }
+        return true
+    }
+
+    // MARK: Selection actions
+
+    private var actionRows: IndexSet {
+        guard let table else { return [] }
+        return table.selectedRowIndexes.contains(table.clickedRow) || table.clickedRow < 0
+            ? table.selectedRowIndexes : [table.clickedRow]
+    }
+
+    func copySelection() {
+        let cells = table?.selectedRowIndexes.compactMap { index -> [Cell]? in
+            guard rows.indices.contains(index), case .existing(let cells) = rows[index] else { return nil }
+            return cells
+        } ?? []
+        guard !cells.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(tsv(cells), forType: .string)
+    }
+
+    func deleteSelection() {
+        let chosen = actionRows.filter { rows.indices.contains($0) }.map { rows[$0] }
+        if !chosen.isEmpty { grid.editing?.delete(chosen) }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        guard let table, rows.indices.contains(table.clickedRow) else { return }
+        func add(_ title: String, _ action: Selector) {
+            menu.addItem(NSMenuItem(title: title, action: action, keyEquivalent: ""))
+            menu.items.last?.target = self
+        }
+        if table.clickedColumn >= 0, canEdit(rows[table.clickedRow], table.clickedColumn) {
+            add("Set NULL", #selector(setNull))
+        }
+        add("Copy rows", #selector(copyRows))
+        if grid.editing != nil {
+            add(actionRows.count > 1 ? "Delete \(actionRows.count) rows" : "Delete row", #selector(deleteRows))
+        }
+    }
+
+    @objc private func setNull() {
+        guard let table, rows.indices.contains(table.clickedRow) else { return }
+        grid.editing?.set(rows[table.clickedRow], table.clickedColumn, nil)
+    }
+
+    @objc private func copyRows() {
+        table?.selectRowIndexes(actionRows, byExtendingSelection: false)
+        copySelection()
+    }
+
+    @objc private func deleteRows() { deleteSelection() }
 }

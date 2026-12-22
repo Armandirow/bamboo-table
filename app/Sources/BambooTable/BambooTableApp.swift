@@ -10,7 +10,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }()
 
     @MainActor func applicationWillTerminate(_ notification: Notification) { model.flush() }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    // With unwritten changes the app stays, so that closing the window loses nothing.
+    @MainActor func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        !model.hasPendingChanges
+    }
+
+    @MainActor func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard model.hasPendingChanges else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "Quit and lose unwritten changes?"
+        alert.informativeText = "Some rows were edited but not written to the database."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Quit").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
 }
 
 @main

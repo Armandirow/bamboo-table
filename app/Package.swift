@@ -17,5 +17,6 @@ let package = Package(
         .target(name: "BambooKit", dependencies: ["BambooCore"]),
         .executableTarget(name: "BambooTable", dependencies: ["BambooKit", "BambooCore"]),
         .testTarget(name: "BambooKitTests", dependencies: ["BambooKit", "BambooCore"]),
+        .testTarget(name: "BambooTableTests", dependencies: ["BambooTable", "BambooKit", "BambooCore"]),
     ]
 )

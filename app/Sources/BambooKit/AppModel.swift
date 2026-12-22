@@ -81,6 +81,35 @@ public final class AppModel {
         sessionGeneration += 1
     }
 
+    // MARK: Pending changes
+
+    public var tabAwaitingClose: UUID?
+
+    public var hasPendingChanges: Bool { sessions.values.contains { $0.session.pendingCount > 0 } }
+
+    public func pendingChanges(connection id: UUID) -> Int {
+        sessions.values.filter { $0.connection.id == id }.reduce(0) { $0 + $1.session.pendingCount }
+    }
+
+    public func pendingChanges(group id: UUID) -> Int {
+        sessions.values.filter { $0.connection.groupID == id }.reduce(0) { $0 + $1.session.pendingCount }
+    }
+
+    /// Closes the tab, unless it holds unwritten changes: then `tabAwaitingClose` asks first.
+    public func requestClose(_ tab: UUID) {
+        if (sessions[tab]?.session.pendingCount ?? 0) > 0 {
+            tabAwaitingClose = tab
+        } else {
+            mutate { $0.closeTab(tab) }
+        }
+    }
+
+    public func confirmClose() {
+        guard let tab = tabAwaitingClose else { return }
+        tabAwaitingClose = nil
+        mutate { $0.closeTab(tab) }
+    }
+
     // MARK: Sessions
 
     /// The tab's live connection, created on first use. Nil for engines not supported yet.

@@ -63,12 +63,19 @@ struct MainView: View {
         } message: { pending in
             switch pending {
             case .group(let group):
-                Text(deleteWarning(openTabs: model.openTabCount(group: group.id),
+                Text(deleteWarning(openTabs: model.openTabCount(group: group.id), pending: model.pendingChanges(group: group.id),
                                    "Its connections and saved passwords are removed."))
             case .connection(let connection):
-                Text(deleteWarning(openTabs: model.openTabCount(connection: connection.id),
+                Text(deleteWarning(openTabs: model.openTabCount(connection: connection.id), pending: model.pendingChanges(connection: connection.id),
                                    "Its saved password is removed."))
             }
+        }
+        .alert("Close the tab and lose its changes?",
+               isPresented: Binding(get: { model.tabAwaitingClose != nil }, set: { _ in })) {
+            Button("Close tab", role: .destructive) { model.confirmClose() }
+            Button("Cancel", role: .cancel) { model.tabAwaitingClose = nil }
+        } message: {
+            Text("Some rows were edited but not written to the database.")
         }
         .alert("BambooTable", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("OK") {}

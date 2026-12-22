@@ -126,7 +126,7 @@ struct TabRow: View {
             }
             .buttonStyle(.plain)
             Button {
-                model.mutate { $0.closeTab(tab.id) }
+                model.requestClose(tab.id)
             } label: {
                 Image(systemName: "xmark").font(.caption2)
             }
@@ -139,7 +139,7 @@ struct TabRow: View {
         .background(Color(color).opacity(isSelected ? Tint.selectedRow : 0), in: .rect(cornerRadius: 7))
         .onHover { hovering = $0 }
         .contextMenu {
-            Button("Close tab") { model.mutate { $0.closeTab(tab.id) } }
+            Button("Close tab") { model.requestClose(tab.id) }
             if let connection = model.workspace.connection(tab.connectionID) {
                 Button("Edit connection…") { ui.sheet = .connection(ConnectionDraft(connection), isNew: false) }
                 Button("Delete connection…") { ui.pendingDelete = .connection(connection) }

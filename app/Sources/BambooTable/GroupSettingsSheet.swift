@@ -53,7 +53,7 @@ struct GroupSettingsSheet: View {
                 dismiss()
             }
         } message: {
-            Text(deleteWarning(openTabs: model.openTabCount(group: group.id),
+            Text(deleteWarning(openTabs: model.openTabCount(group: group.id), pending: model.pendingChanges(group: group.id),
                                "Its connections and saved passwords are removed."))
         }
     }
@@ -69,7 +69,8 @@ struct GroupSettingsSheet: View {
     }
 }
 
-func deleteWarning(openTabs: Int, _ rest: String) -> String {
+func deleteWarning(openTabs: Int, pending: Int, _ rest: String) -> String {
     let tabs = openTabs == 1 ? "1 open tab will be closed." : "\(openTabs) open tabs will be closed."
-    return "\(tabs) \(rest) This cannot be undone."
+    let lost = pending > 0 ? "Edits not written to the database will be lost. " : ""
+    return "\(tabs) \(lost)\(rest) This cannot be undone."
 }

@@ -2,6 +2,16 @@
 import Foundation
 import Observation
 
+public struct ApplyFailure: Equatable, Sendable {
+    public var message: String
+    public var isConflict: Bool
+}
+
+public struct TableID: Hashable, Sendable {
+    public let database: String
+    public let table: String
+}
+
 /// One tab's connection and what it is looking at.
 @MainActor @Observable
 public final class TabSession {
@@ -34,6 +44,13 @@ public final class TabSession {
     public var queryError: String?
     /// A statement waiting for the user to allow it.
     public var confirmation: String?
+    /// Unwritten changes, by table. They survive switching tables and reconnecting.
+    public private(set) var edits: [TableID: EditBuffer] = [:]
+    public private(set) var isApplying = false
+    public var applyFailure: ApplyFailure?
+    /// Rows to write as soon as possible, when writes need no confirmation.
+    @ObservationIgnored private var queue: [(shape: TableShape, key: [ColumnValue])] = []
+    @ObservationIgnored private var lastQuery: String?
     /// The database the connection was last told to use.
     @ObservationIgnored private var usedDatabase: String?
 
@@ -239,6 +256,7 @@ public final class TabSession {
                 usedDatabase = database
             }
             queryResult = try await service.run(statement, access: access)
+            lastQuery = statement
             // A typed USE is undone before the next run, so queries match the database shown.
             if splitStatements(sql: statement).first?.text.lowercased().hasPrefix("use ") == true { usedDatabase = nil }
         } catch {
@@ -248,6 +266,167 @@ public final class TabSession {
             } else {
                 queryError = message(of: error)
             }
+        }
+    }
+
+    // MARK: Editing
+
+    public var writesAreImmediate: Bool { !confirmsWrites() }
+
+    public var pendingCount: Int { edits.values.reduce(0) { $0 + $1.changes.count } }
+
+    public func pendingCount(database: String, table: String) -> Int {
+        edits[TableID(database: database, table: table)]?.changes.count ?? 0
+    }
+
+    public func buffer(for shape: TableShape) -> EditBuffer {
+        edits[id(shape)] ?? EditBuffer(database: shape.database, table: shape.table)
+    }
+
+    private func id(_ shape: TableShape) -> TableID { TableID(database: shape.database, table: shape.table) }
+
+    private func change(_ shape: TableShape, _ body: (inout EditBuffer) -> Void) {
+        var buffer = buffer(for: shape)
+        body(&buffer)
+        edits[id(shape)] = buffer.isEmpty ? nil : buffer
+        if buffer.isEmpty { applyFailure = nil }
+    }
+
+    /// Records an edit at once; `flush` writes it when no confirmation is needed.
+    public func set(row: EditRow, column: Int, value: String?, in shape: TableShape) {
+        change(shape) { $0.set(row: row, column: column, value: value, in: shape) }
+        if case .existing(let cells) = row { enqueue(cells, shape) }
+    }
+
+    public func delete(rows: [EditRow], in shape: TableShape) {
+        change(shape) { $0.delete(rows: rows, in: shape) }
+        for case .existing(let cells) in rows { enqueue(cells, shape) }
+    }
+
+    public func addRow(in shape: TableShape) {
+        change(shape) { $0.addRow() }
+    }
+
+    public func discard(_ shape: TableShape) {
+        change(shape) { $0.discard() }
+        queue.removeAll { id($0.shape) == id(shape) }
+    }
+
+    private func enqueue(_ cells: [Cell], _ shape: TableShape) {
+        guard writesAreImmediate, let key = shape.identity(of: cells) else { return }
+        queue.append((shape, key))
+    }
+
+    /// Writes queued rows one at a time. A failure stops and leaves them pending; nothing is retried.
+    public func flush() async {
+        guard !isApplying else { return }
+        var written: TableShape?
+        while !queue.isEmpty {
+            let (shape, key) = queue.removeFirst()
+            guard let change = buffer(for: shape).change(for: key) else { continue }
+            guard await write([change], shape) else {
+                queue = []
+                break
+            }
+            written = shape
+        }
+        if let written { await reloadAfterWrite(written) }
+    }
+
+    /// Writes all of a table's pending changes in one transaction.
+    @discardableResult
+    public func apply(_ shape: TableShape) async -> Bool {
+        let changes = buffer(for: shape).changes
+        guard !isApplying, !changes.isEmpty, await write(changes, shape) else { return false }
+        await reloadAfterWrite(shape)
+        return true
+    }
+
+    private func write(_ changes: [RowChange], _ shape: TableShape) async -> Bool {
+        guard let service, state == .ready else { return false }
+        isApplying = true
+        defer { isApplying = false }
+        applyFailure = nil
+        do {
+            try await service.apply(changes)
+        } catch {
+            if case CoreError.ConnectionLost = error {
+                await fail(error)
+            } else {
+                let conflict = if case CoreError.Conflict = error { true } else { false }
+                applyFailure = ApplyFailure(message: message(of: error), isConflict: conflict)
+            }
+            return false
+        }
+        self.change(shape) { buffer in changes.forEach { buffer.applied($0) } }
+        // Shown at once; the reload then brings what the server really stored.
+        changes.forEach { patch($0, shape) }
+        return true
+    }
+
+    private func patch(_ change: RowChange, _ shape: TableShape) {
+        func patched(_ result: QueryResult?) -> QueryResult? {
+            guard var result, let own = TableShape(result), id(own) == id(shape) else { return result }
+            func row(_ key: [ColumnValue]) -> Int? {
+                result.rows.firstIndex { own.identity(of: $0).map { Set($0) == Set(key) } ?? false }
+            }
+            switch change {
+            case .insert:
+                break
+            case .delete(_, _, let key, _):
+                if let i = row(key) { result.rows.remove(at: i) }
+            case .update(_, _, let key, _, let new):
+                guard let i = row(key) else { break }
+                for value in new {
+                    for column in own.columns.indices where own.columns[column] == value.column {
+                        result.rows[i][column] = value.value.map { .text(value: $0, truncated: false) } ?? .null
+                    }
+                }
+            }
+            return result
+        }
+        content = patched(content)
+        queryResult = patched(queryResult)
+    }
+
+    private func reloadAfterWrite(_ shape: TableShape) async {
+        if database == shape.database, table == shape.table { await reloadKeepingPosition() }
+        if let result = queryResult, let own = TableShape(result), id(own) == id(shape), let lastQuery,
+           classify(sql: lastQuery) == .read {
+            await attempt { service in queryResult = try await service.run(lastQuery, access: .readOnly) }
+        }
+    }
+
+    /// Loads the rows already shown again, without clearing them first.
+    private func reloadKeepingPosition() async {
+        guard let database, let table, let content else { return }
+        generation += 1
+        let current = generation
+        let wanted = max(content.rows.count, 1)
+        await attempt { service in
+            var all: QueryResult?
+            var lastPage = Self.pageSize
+            while lastPage == Self.pageSize, (all?.rows.count ?? 0) < wanted {
+                let page = try await service.browse(database: database, table: table,
+                                                    filter: filter.isEmpty ? nil : filter, sort: sort,
+                                                    offset: all?.rows.count ?? 0)
+                lastPage = page.rows.count
+                if all == nil { all = page } else { all?.rows.append(contentsOf: page.rows) }
+            }
+            guard current == generation else { return }
+            self.content = all
+            hasMore = lastPage == Self.pageSize
+        }
+        if current == generation { isLoading = false }
+    }
+
+    /// Loads the current values and keeps the pending edits on top of them.
+    public func refreshAfterConflict(_ shape: TableShape) async {
+        applyFailure = nil
+        await reloadAfterWrite(shape)
+        for result in [content, queryResult].compactMap(\.self) {
+            guard let own = TableShape(result), id(own) == id(shape) else { continue }
+            change(shape) { $0.rebase(rows: result.rows, in: own) }
         }
     }
 

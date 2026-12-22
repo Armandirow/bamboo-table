@@ -1,0 +1,51 @@
+import BambooCore
+import Foundation
+import Testing
+@testable import BambooKit
+
+/// Against the throwaway container of `scripts/test-db.sh`, through the real bridge.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["BAMBOO_LIVE_DB"] != nil))
+@MainActor func editsReachTheServerAndConflictsDoNot() async throws {
+    let config = MariaConfig(host: "127.0.0.1", port: 33306, user: "root", password: "bamboo-test-pw",
+                             database: nil, tls: false, tunnel: nil)
+    let admin = try await RustMaria.connect(config)
+    for sql in ["DROP DATABASE IF EXISTS bamboo_live", "CREATE DATABASE bamboo_live",
+                "CREATE TABLE bamboo_live.t (id INT PRIMARY KEY, total DECIMAL(8,2), note TEXT)",
+                "INSERT INTO bamboo_live.t VALUES (1, 1.50, NULL), (2, 2.00, 'x')"] {
+        _ = try await admin.run(sql, access: .readWrite)
+    }
+
+    let session = TabSession(config: config, connector: RustMaria.connect, confirmsWrites: { false })
+    session.restore(database: "bamboo_live", table: "t", mode: .content)
+    await session.connect()
+    let shape = try #require(session.content.flatMap(TableShape.init))
+    var rows: [[Cell]] { session.content?.rows ?? [] }
+
+    session.set(row: .existing(rows[0]), column: 1, value: "5", in: shape)
+    await session.flush()
+    #expect(rows[0][1] == .text(value: "5.00", truncated: false))
+    // Editing the value the server normalised must not look like a conflict.
+    session.set(row: .existing(rows[0]), column: 1, value: "6", in: shape)
+    await session.flush()
+    #expect(session.applyFailure == nil && session.pendingCount == 0)
+
+    _ = try await admin.run("UPDATE bamboo_live.t SET note = 'theirs' WHERE id = 2", access: .readWrite)
+    session.set(row: .existing(rows[1]), column: 2, value: "mine", in: shape)
+    await session.flush()
+    #expect(session.applyFailure?.isConflict == true && session.pendingCount == 1)
+    await session.refreshAfterConflict(shape)
+    #expect(rows[1][2] == .text(value: "theirs", truncated: false))
+    #expect(await session.apply(shape))
+    #expect(rows[1][2] == .text(value: "mine", truncated: false))
+
+    session.delete(rows: [.existing(rows[0])], in: shape)
+    await session.flush()
+    session.addRow(in: shape)
+    session.set(row: .draft(session.buffer(for: shape).drafts[0].id), column: 0, value: "3", in: shape)
+    #expect(await session.apply(shape))
+    #expect(rows.map { $0[0] } == [.text(value: "2", truncated: false), .text(value: "3", truncated: false)])
+
+    await session.close()
+    _ = try await admin.run("DROP DATABASE bamboo_live", access: .readWrite)
+    await admin.close()
+}
