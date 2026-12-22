@@ -10,6 +10,8 @@ use crate::CoreError;
 use crate::tunnel::{Tunnel, open_tunnel};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// For the core's own queries; the user's can be cancelled instead.
+pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, uniffi::Record)]
 pub struct TunnelConfig {
@@ -41,7 +43,7 @@ pub(crate) struct State {
 /// One server connection.
 #[derive(uniffi::Object)]
 pub struct MariaSession {
-    state: Mutex<Option<State>>,
+    pub(crate) state: Mutex<Option<State>>,
     opts: Opts,
     thread_id: u32,
     version: String,
