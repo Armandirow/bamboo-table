@@ -1,0 +1,54 @@
+import Foundation
+import Testing
+@testable import BambooKit
+
+private func fixture() -> (Fixture, UUIDs) {
+    var f = Fixture()
+    let shop = f.ws.openTab(f.localDB.id)!
+    let orders = f.ws.openTab(f.prodDB.id)!
+    return (f, UUIDs(shop: shop, orders: orders))
+}
+
+private struct UUIDs { let shop, orders: UUID }
+
+@Test func emptyQueryListsEverything() {
+    let (f, id) = fixture()
+    #expect(jumpItems(f.ws, query: "  ").map(\.target) == [.group(f.local), .tab(id.shop), .group(f.prod), .tab(id.orders)])
+}
+
+@Test func wordsMatchAcrossTitleAndGroup() {
+    let (f, id) = fixture()
+    #expect(jumpItems(f.ws, query: "prod ORD").map(\.target) == [.tab(id.orders)])
+}
+
+@Test func prefixMatchesFirst() {
+    var (f, id) = fixture()
+    let reorder = f.ws.addGroup(name: "Reorders", colorHex: "#000000")
+    #expect(jumpItems(f.ws, query: "ord").map(\.target) == [.tab(id.orders), .group(reorder)])
+}
+
+@Test func accentsIgnored() {
+    var ws = Workspace()
+    ws.addGroup(name: "École", colorHex: "#000000")
+    #expect(jumpItems(ws, query: "ecole").map(\.title) == ["École"])
+}
+
+@Test func noMatchIsEmpty() {
+    let (f, _) = fixture()
+    #expect(jumpItems(f.ws, query: "zzz").isEmpty)
+}
+
+@Test func jumpingToGroupSelectsItsFirstTab() {
+    var (f, id) = fixture()
+    f.ws.jump(to: .group(f.local))
+    #expect(f.ws.activeTabID == id.shop)
+}
+
+@Test func jumpingToEmptyGroupOnlyExpandsIt() {
+    var (f, id) = fixture()
+    let empty = f.ws.addGroup(name: "Empty", colorHex: "#000000")
+    f.ws.toggleCollapsed(empty)
+    f.ws.jump(to: .group(empty))
+    #expect(f.ws.groups.last?.isCollapsed == false)
+    #expect(f.ws.activeTabID == id.orders)
+}

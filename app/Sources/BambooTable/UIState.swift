@@ -23,4 +23,5 @@ enum PendingDelete {
 final class UIState {
     var sheet: SheetRoute?
     var pendingDelete: PendingDelete?
+    var showsQuickJump = false
 }

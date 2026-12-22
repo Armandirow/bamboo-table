@@ -26,5 +26,6 @@ struct BambooTableApp: App {
                 .frame(minWidth: 760, minHeight: 480)
         }
         .windowStyle(.hiddenTitleBar)
+        .commands { TabCommands(model: delegate.model, ui: ui) }
     }
 }

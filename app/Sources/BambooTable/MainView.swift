@@ -36,6 +36,15 @@ struct MainView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .overlay { Rectangle().strokeBorder(accent ?? .clear, lineWidth: 2).allowsHitTesting(false) }
         .ignoresSafeArea()
+        .overlay(alignment: .top) {
+            if ui.showsQuickJump {
+                ZStack(alignment: .top) {
+                    Color.black.opacity(0.2).onTapGesture { ui.showsQuickJump = false }
+                    QuickJumpView().padding(.top, 70)
+                }
+                .ignoresSafeArea()
+            }
+        }
         .sheet(item: $ui.sheet) { route in
             switch route {
             case .groupSettings(let group): GroupSettingsSheet(group: group)
