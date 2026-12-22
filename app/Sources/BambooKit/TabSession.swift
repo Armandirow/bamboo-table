@@ -29,6 +29,13 @@ public final class TabSession {
     }
     public var filter = ""
     public private(set) var sort: Sort?
+    public private(set) var queryResult: QueryResult?
+    public private(set) var isRunning = false
+    public var queryError: String?
+    /// A statement waiting for the user to allow it.
+    public var confirmation: String?
+    /// The database the connection was last told to use.
+    @ObservationIgnored private var usedDatabase: String?
 
     @ObservationIgnored public var onViewChange: ((String?, String?, ViewMode) -> Void)?
     @ObservationIgnored let confirmsWrites: () -> Bool
@@ -63,6 +70,7 @@ public final class TabSession {
         state = .connecting
         errorMessage = nil
         await dropService()
+        usedDatabase = nil
         do {
             let service = try await connector(config)
             self.service = service
@@ -181,6 +189,66 @@ public final class TabSession {
             hasMore = page.rows.count == Self.pageSize
         }
         if current == generation { isLoading = false }
+    }
+
+    // MARK: Queries
+
+    /// Runs the selection, or else the statement at the cursor. `selection` counts UTF-16 units.
+    public func run(sql: String, selection: NSRange) async {
+        guard !isRunning, confirmation == nil, service != nil, let statement = statement(in: sql, selection: selection) else { return }
+        guard confirmsWrites() else { return await execute(statement, access: .readWrite) }
+        if classify(sql: statement) == .read {
+            await execute(statement, access: .readOnly)
+        } else {
+            confirmation = statement
+        }
+    }
+
+    public func confirm() async {
+        guard let statement = confirmation, !isRunning else { return }
+        confirmation = nil
+        await execute(statement, access: .readWrite)
+    }
+
+    public func cancel() async {
+        guard isRunning else { return }
+        await service?.cancel()
+    }
+
+    private func statement(in sql: String, selection: NSRange) -> String? {
+        queryError = nil
+        let text = sql as NSString
+        if selection.length > 0, NSMaxRange(selection) <= text.length {
+            let parts = splitStatements(sql: text.substring(with: selection))
+            if parts.count > 1 { queryError = "Run one statement at a time." }
+            return parts.count == 1 ? parts[0].text : nil
+        }
+        // The statement the cursor is in or just after.
+        let parts = splitStatements(sql: sql)
+        return (parts.last { $0.start <= selection.location } ?? parts.first)?.text
+    }
+
+    private func execute(_ statement: String, access: Access) async {
+        guard let service else { return }
+        isRunning = true
+        defer { isRunning = false }
+        queryError = nil
+        do {
+            if let database, database != usedDatabase {
+                _ = try await service.run("USE `\(database.replacingOccurrences(of: "`", with: "``"))`", access: .readWrite)
+                usedDatabase = database
+            }
+            queryResult = try await service.run(statement, access: access)
+            // A typed USE is undone before the next run, so queries match the database shown.
+            if splitStatements(sql: statement).first?.text.lowercased().hasPrefix("use ") == true { usedDatabase = nil }
+        } catch {
+            queryResult = nil
+            if case CoreError.ConnectionLost = error {
+                await fail(error)
+            } else {
+                queryError = message(of: error)
+            }
+        }
     }
 
     private func viewChanged() {

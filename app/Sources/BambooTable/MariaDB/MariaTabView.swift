@@ -3,6 +3,7 @@ import SwiftUI
 
 struct MariaTabView: View {
     @Bindable var session: TabSession
+    let tabID: UUID
 
     var body: some View {
         switch session.state {
@@ -49,7 +50,7 @@ struct MariaTabView: View {
                 switch session.mode {
                 case .structure: StructureView(session: session)
                 case .content: ContentPane(session: session)
-                case .query: ContentUnavailableView("Queries come next", systemImage: "terminal")
+                case .query: QueryView(session: session, tabID: tabID)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

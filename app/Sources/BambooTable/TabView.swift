@@ -7,7 +7,7 @@ struct TabContentView: View {
 
     var body: some View {
         if let session = model.session(for: tab.id) {
-            MariaTabView(session: session)
+            MariaTabView(session: session, tabID: tab.id)
                 .id(ObjectIdentifier(session))
                 .task(id: ObjectIdentifier(session)) { await session.connect() }
         } else {
