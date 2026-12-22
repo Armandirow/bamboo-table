@@ -8,6 +8,30 @@ export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 net=bambootable-test
 db=bambootable-test-mariadb
 password=bamboo-test-pw
+ssh=bambootable-test-sshd
+keys="$root/core/target/test-ssh"
+
+up_ssh() {
+    mkdir -p "$keys"
+    [ -f "$keys/id" ] || ssh-keygen -q -t ed25519 -N '' -f "$keys/id"
+    cat > "$keys/config" <<CONFIG
+Host testssh
+    HostName 127.0.0.1
+    Port 32222
+    User tunnel
+    IdentityFile "$keys/id"
+    IdentitiesOnly yes
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
+CONFIG
+    if ! docker inspect "$ssh" >/dev/null 2>&1; then
+        docker build -q -t bambootable-test-sshd "$root/core/tests/sshd" >/dev/null
+        docker run -d --name "$ssh" --network "$net" -p 127.0.0.1:32222:22 bambootable-test-sshd >/dev/null
+    else
+        docker start "$ssh" >/dev/null
+    fi
+    docker exec -i "$ssh" sh -c 'cat > /home/tunnel/.ssh/authorized_keys && chown -R tunnel /home/tunnel/.ssh' < "$keys/id.pub"
+}
 
 up() {
     docker network inspect "$net" >/dev/null 2>&1 || docker network create "$net" >/dev/null
@@ -17,6 +41,7 @@ up() {
     else
         docker start "$db" >/dev/null
     fi
+    up_ssh
     # TCP only answers once the real server, not the init one, is up.
     for _ in $(seq 60); do
         docker exec "$db" mariadb --protocol=tcp -h127.0.0.1 -uroot -p"$password" -e 'select 1' >/dev/null 2>&1 && return 0
@@ -30,7 +55,7 @@ case "${1:-}" in
     up) up ;;
     test) up; cd "$root/core" && cargo test "${@:2}" -- --include-ignored --test-threads=4 ;;
     down)
-        docker rm -f "$db" >/dev/null 2>&1 || true
+        docker rm -f "$db" "$ssh" >/dev/null 2>&1 || true
         docker network rm "$net" >/dev/null 2>&1 || true
         ;;
     *) echo "usage: $0 up|test|down" >&2; exit 2 ;;

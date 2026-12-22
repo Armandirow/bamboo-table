@@ -7,6 +7,7 @@ use tokio::sync::Mutex;
 use tokio::time::timeout;
 
 use crate::CoreError;
+use crate::tunnel::{Tunnel, open_tunnel};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -31,10 +32,16 @@ pub struct MariaConfig {
     pub tunnel: Option<TunnelConfig>,
 }
 
+/// The connection and the tunnel it runs through, dropped together.
+pub(crate) struct State {
+    pub(crate) conn: Conn,
+    _tunnel: Option<Arc<Tunnel>>,
+}
+
 /// One server connection.
 #[derive(uniffi::Object)]
 pub struct MariaSession {
-    conn: Mutex<Option<Conn>>,
+    state: Mutex<Option<State>>,
     opts: Opts,
     thread_id: u32,
     version: String,
@@ -44,21 +51,37 @@ pub struct MariaSession {
 impl MariaSession {
     #[uniffi::constructor]
     pub async fn connect(config: MariaConfig) -> Result<Arc<Self>, CoreError> {
+        let tunnel = match &config.tunnel {
+            Some(cfg) => Some(open_tunnel(cfg, &config.host, config.port).await?),
+            None => None,
+        };
+        let (host, port) = match &tunnel {
+            Some(t) => ("127.0.0.1".to_string(), t.local_port()),
+            None => (config.host.trim().to_string(), config.port),
+        };
+        // Through a tunnel the certificate names the server, not the local end.
+        let tls = config.tls.then(|| {
+            let ssl = SslOpts::default();
+            match &tunnel {
+                Some(_) => ssl.with_danger_tls_hostname_override(Some(config.host.trim().to_string())),
+                None => ssl,
+            }
+        });
         let opts: Opts = OptsBuilder::default()
-            .ip_or_hostname(config.host.trim())
-            .tcp_port(config.port)
+            .ip_or_hostname(host)
+            .tcp_port(port)
             .user(Some(config.user))
             .pass(config.password)
             .db_name(config.database.filter(|d| !d.is_empty()))
             .client_found_rows(true)
-            .ssl_opts(config.tls.then(SslOpts::default))
+            .ssl_opts(tls)
             .prefer_socket(false)
             .into();
         let conn = open(&opts).await?;
         let thread_id = conn.id();
         let (major, minor, patch) = conn.server_version();
         Ok(Arc::new(Self {
-            conn: Mutex::new(Some(conn)),
+            state: Mutex::new(Some(State { conn, _tunnel: tunnel })),
             opts,
             thread_id,
             version: format!("{major}.{minor}.{patch}"),
@@ -69,12 +92,26 @@ impl MariaSession {
         self.version.clone()
     }
 
+    /// Checks the connection with a round trip.
+    pub async fn ping(&self) -> Result<(), CoreError> {
+        let mut state = self.state.lock().await;
+        let state = state.as_mut().ok_or_else(closed)?;
+        timeout(CONNECT_TIMEOUT, state.conn.ping())
+            .await
+            .map_err(|_| CoreError::Timeout)?
+            .map_err(session_error)
+    }
+
     pub async fn close(&self) {
-        if let Some(conn) = self.conn.lock().await.take() {
+        if let Some(state) = self.state.lock().await.take() {
             // The connection is being thrown away, so a failed goodbye does not matter.
-            let _ = conn.disconnect().await;
+            let _ = state.conn.disconnect().await;
         }
     }
+}
+
+pub(crate) fn closed() -> CoreError {
+    CoreError::ConnectionLost { message: "the session is closed".into() }
 }
 
 /// Connects and puts the session in the state the rest of the core relies on.

@@ -1,6 +1,7 @@
 mod endpoint;
 mod error;
 pub mod mariadb;
+pub mod tunnel;
 
 pub use endpoint::check_endpoint;
 pub use error::CoreError;

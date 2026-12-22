@@ -9,5 +9,5 @@ crate-type = ["lib", "staticlib", "cdylib"]
 [dependencies]
 mysql_async = { version = "0.37.1", features = ["native-tls-tls"] }
 thiserror = "2.0.21"
-tokio = { version = "1.55.0", features = ["net", "time", "rt-multi-thread", "macros"] }
+tokio = { version = "1.55.0", features = ["net", "time", "rt-multi-thread", "macros", "process", "io-util", "sync"] }
 uniffi = { version = "0.33.0", features = ["tokio", "cli"] }
