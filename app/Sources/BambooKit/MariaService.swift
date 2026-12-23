@@ -99,12 +99,9 @@ public struct RustMaria: MariaService {
 }
 
 public func mariaConfig(_ connection: Connection, password: String?) -> MariaConfig {
-    let tunnel = connection.tunnel.map {
-        TunnelConfig(host: $0.host, user: $0.user, port: $0.port.flatMap(UInt16.init(exactly:)), configFile: nil)
-    }
     return MariaConfig(host: connection.host, port: UInt16(exactly: connection.port) ?? 0,
                        user: connection.user ?? "", password: password, database: connection.database,
-                       tls: connection.usesTLS, tunnel: tunnel)
+                       tls: connection.usesTLS, tunnel: tunnelConfig(connection))
 }
 
 /// Text to show for a failure.

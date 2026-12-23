@@ -18,16 +18,19 @@ public final class AppModel {
     @ObservationIgnored private var canSave = true
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
     @ObservationIgnored let maria: MariaConnector
+    @ObservationIgnored let redis: RedisConnector
     /// Live connections by tab, each with the settings it was opened from.
     @ObservationIgnored private var sessions: [UUID: (connection: Connection, session: TabSession)] = [:]
     @ObservationIgnored private var closing: [Task<Void, Never>] = []
     /// Bumped when a session is dropped for a reason the workspace does not show.
     private var sessionGeneration = 0
 
-    public init(store: WorkspaceStore, secrets: SecretStore, maria: @escaping MariaConnector = RustMaria.connect) {
+    public init(store: WorkspaceStore, secrets: SecretStore, maria: @escaping MariaConnector = RustMaria.connect,
+                redis: @escaping RedisConnector = RustRedis.connect) {
         self.store = store
         self.secrets = secrets
         self.maria = maria
+        self.redis = redis
         libraryStore = QueryLibraryStore(beside: store.url)
         let loaded = libraryStore.load()
         library = loaded.library
@@ -167,8 +170,11 @@ public final class AppModel {
     /// Logs in once to try the settings.
     public func testLogin(_ connection: Connection, password: String?) async -> String {
         do {
-            let service = try await maria(mariaConfig(connection, password: password))
-            await service.close()
+            if connection.engine == .redis {
+                await (try await redis(redisConfig(connection, password: password))).close()
+            } else {
+                await (try await maria(mariaConfig(connection, password: password))).close()
+            }
             return "Connected"
         } catch {
             return message(of: error)
