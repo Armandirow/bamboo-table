@@ -24,4 +24,5 @@ final class UIState {
     var sheet: SheetRoute?
     var pendingDelete: PendingDelete?
     var showsQuickJump = false
+    var showsClaude = false
 }
