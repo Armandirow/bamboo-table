@@ -22,11 +22,11 @@ struct QueryView: View {
                 HStack {
                     Button("Run  ⌘↩") { run() }
                         .keyboardShortcut(.return, modifiers: .command)
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.bamboo)
                         .disabled(session.isRunning)
                     if session.isRunning {
                         ProgressView().controlSize(.small)
-                        Button("Cancel") { Task { await session.cancel() } }
+                        Button("Cancel") { Task { await session.cancel() } }.buttonStyle(.bambooPlain)
                     }
                     Spacer()
                     summary

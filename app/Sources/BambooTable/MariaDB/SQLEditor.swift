@@ -1,4 +1,5 @@
 import AppKit
+import BambooKit
 import SwiftUI
 
 /// A plain text view for code: nothing gets "corrected", quotes stay straight.
@@ -25,15 +26,22 @@ struct SQLEditor: NSViewRepresentable {
         view.smartInsertDeleteEnabled = false
         view.textContainerInset = NSSize(width: 4, height: 6)
         view.string = text
+        paint(view, context.environment.theme)
         view.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.editor = self
-        if let view = scroll.documentView as? NSTextView, view.string != text {
-            view.string = text
-        }
+        guard let view = scroll.documentView as? NSTextView else { return }
+        if view.string != text { view.string = text }
+        paint(view, context.environment.theme)
+    }
+
+    private func paint(_ view: NSTextView, _ theme: Theme) {
+        view.backgroundColor = NSColor(theme.field)
+        view.textColor = NSColor(theme.text)
+        view.insertionPointColor = NSColor(theme.accent)
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {

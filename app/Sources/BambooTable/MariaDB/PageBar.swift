@@ -7,6 +7,7 @@ struct PageBar: View {
     let session: TabSession
     @State private var typed = ""
     @FocusState private var typing: Bool
+    @Environment(\.theme) private var theme
 
     var body: some View {
         HStack(spacing: 6) {
@@ -16,9 +17,11 @@ struct PageBar: View {
             }
             TextField("Page", text: $typed)
                 .labelsHidden()
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain)
                 .multilineTextAlignment(.center)
                 .frame(width: 64)
+                .padding(.vertical, 4)
+                .background(Color(theme.field), in: .rect(cornerRadius: 8))
                 .focused($typing)
                 .onSubmit {
                     if let number = Int(typed.filter(\.isNumber)) { move { await session.go(toPage: number - 1) } }
@@ -37,7 +40,8 @@ struct PageBar: View {
                 ProgressView().controlSize(.small)
             } else if session.exactRows == nil, session.content != nil {
                 Button("Count") { Task { await session.countRows() } }
-                    .buttonStyle(.link)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color(theme.accent))
                     .help("Count the matching rows exactly. This can take a while on large tables.")
             }
         }
@@ -58,6 +62,7 @@ struct PageBar: View {
                         action: @escaping @MainActor () async -> Void) -> some View {
         Button(title, systemImage: icon) { move(action) }
             .labelStyle(.iconOnly)
+            .buttonStyle(.bambooPlain)
             .help(title)
             .disabled(!enabled || session.isLoading)
     }

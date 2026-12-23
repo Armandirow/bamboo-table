@@ -17,7 +17,7 @@ struct MariaTabView: View {
         case .ready:
             HStack(spacing: 0) {
                 TableList(session: session).frame(width: 200)
-                Divider()
+                BambooRule(vertical: true)
                 detail
             }
         }
@@ -26,14 +26,7 @@ struct MariaTabView: View {
     private var detail: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Picker("View", selection: $session.mode) {
-                    Text("Structure").tag(ViewMode.structure)
-                    Text("Content").tag(ViewMode.content)
-                    Text("Query").tag(ViewMode.query)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
+                BambooSegmented(selection: $session.mode)
                 if let table = session.table {
                     Text(table).fontWeight(.semibold).lineLimit(1)
                 }
@@ -67,6 +60,6 @@ struct ErrorStrip: View {
             Button(action: dismiss) { Image(systemName: "xmark") }.buttonStyle(.plain)
         }
         .padding(8)
-        .background(.orange.opacity(0.15), in: .rect(cornerRadius: 6))
+        .background(.orange.opacity(0.15), in: .rect(cornerRadius: 8))
     }
 }

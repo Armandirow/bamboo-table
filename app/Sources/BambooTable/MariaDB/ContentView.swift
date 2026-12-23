@@ -14,12 +14,13 @@ struct ContentPane: View {
                 HStack(spacing: 6) {
                     Text("WHERE").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundStyle(.secondary)
                     TextField("total > 100", text: $session.filter)
-                        .textFieldStyle(.roundedBorder)
+                        .bambooField()
                         .font(.system(.body, design: .monospaced))
                         .autocorrectionDisabled()
                         .onSubmit { reload() }
                     Button("Refresh", systemImage: "arrow.clockwise", action: reload)
                         .labelStyle(.iconOnly)
+                        .buttonStyle(.bambooPlain)
                         .keyboardShortcut("r")
                 }
                 if let content = session.content {
@@ -54,6 +55,7 @@ struct ContentPane: View {
             if let shape = session.content.flatMap(TableShape.init) {
                 Button("Add row", systemImage: "plus") { session.addRow(in: shape) }
                     .labelStyle(.iconOnly)
+                    .buttonStyle(.bambooPlain)
                     .help("Add row")
             }
         }

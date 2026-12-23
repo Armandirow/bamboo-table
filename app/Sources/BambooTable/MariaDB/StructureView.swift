@@ -9,7 +9,7 @@ struct StructureView: View {
         if let structure = session.structure {
             ScrollView([.vertical, .horizontal]) {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("Columns").font(.headline)
+                    section("COLUMNS")
                     Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
                         header("Name", "Type", "Null", "Default", "Extra")
                         ForEach(structure.columns, id: \.name) { column in
@@ -17,7 +17,7 @@ struct StructureView: View {
                                 column.default ?? "—", column.extra)
                         }
                     }
-                    Text("Indexes").font(.headline)
+                    section("INDEXES")
                     Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
                         header("Name", "Columns", "Unique")
                         ForEach(structure.indexes, id: \.name) { index in
@@ -36,8 +36,17 @@ struct StructureView: View {
         }
     }
 
-    private func header(_ titles: String...) -> some View {
-        GridRow { ForEach(titles, id: \.self) { Text($0).foregroundStyle(.secondary) } }
+    private func section(_ title: String) -> some View {
+        Text(title).font(.system(size: 11, weight: .heavy)).tracking(1.5)
+    }
+
+    @ViewBuilder private func header(_ titles: String...) -> some View {
+        GridRow {
+            ForEach(titles, id: \.self) {
+                Text($0.uppercased()).font(.system(size: 10, weight: .bold)).tracking(1).foregroundStyle(.secondary)
+            }
+        }
+        BambooRule().gridCellUnsizedAxes(.horizontal)
     }
 
     private func row(_ values: String...) -> some View {

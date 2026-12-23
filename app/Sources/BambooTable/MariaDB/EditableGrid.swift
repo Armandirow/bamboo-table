@@ -24,7 +24,7 @@ struct EditableGrid: View {
                 HStack {
                     ErrorStrip(text: failure.message) { session.applyFailure = nil }
                     if failure.isConflict, let shape {
-                        Button("Refresh") { Task { await session.refreshAfterConflict(shape) } }
+                        Button("Refresh") { Task { await session.refreshAfterConflict(shape) } }.buttonStyle(.bambooPlain)
                     }
                 }
             }
@@ -82,16 +82,17 @@ struct EditableGrid: View {
             Text("\(count) change\(count == 1 ? "" : "s") not written yet")
             if session.isApplying { ProgressView().controlSize(.small) }
             Spacer()
-            Button("Discard") { session.discard(shape) }
+            Button("Discard") { session.discard(shape) }.buttonStyle(.bambooPlain)
             Button(session.writesAreImmediate ? "Apply  ⌘↩" : "Review  ⌘↩") {
                 // Ends any cell editing first, so its value is included.
                 NSApp.keyWindow?.makeFirstResponder(nil)
                 applies = true
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.bamboo)
             .disabled(session.isApplying)
         }
         .padding(8)
-        .background(.orange.opacity(0.12), in: .rect(cornerRadius: 6))
+        .background(.orange.opacity(0.13), in: .rect(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.orange.opacity(0.35)) }
     }
 }

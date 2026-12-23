@@ -75,6 +75,8 @@ struct EmptyArt<Actions: View>: View {
 
 /// The fill and border that make a text field stand out in a sheet.
 private struct BambooInput: ViewModifier {
+    /// In a sheet a field needs its own fill and border; in the window the field colour is enough.
+    let inSheet: Bool
     @Environment(\.theme) private var theme
     @FocusState private var focused: Bool
 
@@ -85,16 +87,18 @@ private struct BambooInput: ViewModifier {
             .focused($focused)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(Color(theme.input), in: .rect(cornerRadius: 8))
+            .background(Color(inSheet ? theme.input : theme.field), in: .rect(cornerRadius: 8))
             .overlay {
                 RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(Color(focused ? theme.accent : theme.inputBorder), lineWidth: focused ? 2 : 1)
+                    .strokeBorder(focused ? Color(theme.accent) : inSheet ? Color(theme.inputBorder) : .clear,
+                                  lineWidth: focused ? 2 : 1)
             }
     }
 }
 
 extension View {
-    func bambooInput() -> some View { modifier(BambooInput()) }
+    func bambooInput() -> some View { modifier(BambooInput(inSheet: true)) }
+    func bambooField() -> some View { modifier(BambooInput(inSheet: false)) }
 }
 
 /// A labelled line of a sheet.
@@ -112,5 +116,38 @@ struct FormRow<Content: View>: View {
             Text(label).foregroundStyle(.secondary).frame(width: 96, alignment: .trailing)
             content.frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+}
+
+/// Structure, Content or Query.
+struct BambooSegmented: View {
+    @Binding var selection: ViewMode
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: 0) {
+            segment("Structure", .structure)
+            segment("Content", .content)
+            segment("Query", .query)
+        }
+        .padding(3)
+        .background(Color(theme.field), in: .rect(cornerRadius: 9))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("View")
+    }
+
+    private func segment(_ title: String, _ mode: ViewMode) -> some View {
+        let selected = selection == mode
+        return Button { selection = mode } label: {
+            Text(title)
+                .fontWeight(selected ? .bold : .regular)
+                .foregroundStyle(Color(selected ? theme.onAccent : theme.text))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 3)
+                .background(Color(theme.accent, selected ? 1 : 0), in: .rect(cornerRadius: 7))
+                .contentShape(.rect(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

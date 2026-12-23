@@ -1,3 +1,4 @@
+import AppKit
 import BambooKit
 import SwiftUI
 
@@ -9,6 +10,12 @@ extension Color {
     init(_ rgb: RGB) { self.init(red: rgb.r, green: rgb.g, blue: rgb.b) }
     /// The same colour at a lower opacity.
     init(_ rgb: RGB, _ opacity: Double) { self.init(red: rgb.r, green: rgb.g, blue: rgb.b, opacity: opacity) }
+}
+
+extension NSColor {
+    convenience init(_ rgb: RGB, _ opacity: Double = 1) {
+        self.init(srgbRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: opacity)
+    }
 }
 
 extension EnvironmentValues {
