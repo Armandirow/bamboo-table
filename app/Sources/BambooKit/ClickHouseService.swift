@@ -3,6 +3,8 @@ import Foundation
 
 /// What a tab needs from a ClickHouse server. Everything here only reads.
 public protocol ClickHouseService: Sendable {
+    /// Whether statements cannot reach beyond the server.
+    var confined: Bool { get }
     func tables() async throws -> [ChTable]
     func columns(database: String, table: String) async throws -> [ChColumn]
     func query(sql: String, id: String) async throws -> ChAnswer
@@ -19,6 +21,8 @@ public struct RustClickHouse: ClickHouseService {
     public static let connect: ClickHouseConnector = { config in
         RustClickHouse(session: try await ClickHouseSession.connect(config: config))
     }
+
+    public var confined: Bool { session.confined() }
 
     public func tables() async throws -> [ChTable] { try await session.tables() }
 

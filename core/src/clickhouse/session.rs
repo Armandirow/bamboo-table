@@ -73,6 +73,7 @@ pub struct ClickHouseSession {
     database: String,
     /// Given with every statement. Empty when the account's profile refuses writes and any setting.
     settings: Vec<(&'static str, String)>,
+    confined: bool,
     version: String,
     running: Mutex<HashMap<String, Arc<Notify>>>,
 }
@@ -95,11 +96,17 @@ impl ClickHouseSession {
             route,
             database: config.database.filter(|d| !d.is_empty()).unwrap_or_else(|| "default".into()),
             settings: Vec::new(),
+            confined: true,
             version: String::new(),
             running: Mutex::default(),
         };
         session.restrict().await?;
         Ok(Arc::new(session))
+    }
+
+    /// Whether statements are held to `readonly=1`, which keeps them from reaching other servers.
+    pub fn confined(&self) -> bool {
+        self.confined
     }
 
     pub fn version(&self) -> String {
@@ -216,6 +223,7 @@ impl ClickHouseSession {
         if found(&answer, 1) == "0" {
             return Err(database("The server did not accept read-only mode".into()));
         }
+        self.confined = found(&answer, 1) == "1";
         Ok(())
     }
 

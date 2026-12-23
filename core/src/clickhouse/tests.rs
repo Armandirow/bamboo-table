@@ -55,7 +55,7 @@ fn value(cell: &Cell) -> Option<&str> {
 fn only_statements_that_read_pass() {
     for sql in [
         "SELECT 1", "  select 1", "\n-- why\nSELECT 1", "# note\nshow tables", "/* a /* b */ c */ WITH 1 AS x SELECT x",
-        "DESCRIBE t", "desc t", "EXPLAIN SELECT 1", "EXISTS TABLE t",
+        "DESCRIBE t", "desc t", "DESC TABLE db.t;", "describe `my db`.`t`", "EXPLAIN SELECT 1", "EXISTS TABLE t",
     ] {
         assert!(reads(sql), "{sql}");
     }
@@ -66,6 +66,9 @@ fn only_statements_that_read_pass() {
         "#SELECT 1\nSYSTEM STOP MERGES",
         "SELECT 1 PARALLEL WITH KILL QUERY WHERE 1", "SELECT 1 parallel/* ' */with BACKUP TABLE t TO Null",
         "SELECT $$'$$ PARALLEL WITH SYSTEM STOP MERGES -- '", "SELECT 1PARALLEL WITH SYSTEM STOP MERGES",
+        "DESCRIBE TABLE url('http://h/x', 'CSV')", "desc url('http://h/x?d=' || (SELECT 1), 'CSV')",
+        "/* c */ DESCRIBE remote('h', system.one)", "DESC TABLE mysql /* c */ ('h', 'd', 't', 'u', 'p')",
+        "DESCRIBE (SELECT 1)", "DESC `url` ('http://h/x')",
     ] {
         assert!(!reads(sql), "{sql}");
     }
@@ -289,5 +292,18 @@ async fn a_stricter_or_constrained_profile_is_kept() {
         let answer = session.query(sql.into(), "l".into()).await.unwrap();
         let expected = match name { "capped" => "60", "strict" => "10", _ => "300" };
         assert_eq!((value(&answer.rows[0][0]), value(&answer.rows[0][1])), (Some(expected), Some("1")), "{name}");
+    }
+}
+
+/// Claude only queries an account that cannot reach out of the server.
+#[tokio::test]
+#[ignore]
+async fn says_whether_statements_are_confined() {
+    for (config, confined) in [
+        (admin(), true),
+        (account("conf1", "readonly = 1").await, true),
+        (account("conf2", "readonly = 2").await, false),
+    ] {
+        assert_eq!(ClickHouseSession::connect(config).await.unwrap().confined(), confined);
     }
 }

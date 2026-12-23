@@ -25,6 +25,10 @@ struct MainView: View {
                 BambooRule(vertical: true)
                 if let tab = model.workspace.activeTab {
                     TabContentView(tab: tab).id(tab.id)
+                    if ui.showsClaude {
+                        BambooRule(vertical: true)
+                        ClaudePanel(tabID: tab.id).frame(width: 340).id(tab.id)
+                    }
                 } else if model.workspace.connections.isEmpty {
                     welcome
                 } else {
@@ -104,6 +108,11 @@ struct MainView: View {
                 Text("\(group.name) / \(tab.title)").foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
+            if model.workspace.activeTab != nil {
+                Button { ui.showsClaude.toggle() } label: { Label("Claude", systemImage: "sparkles") }
+                    .buttonStyle(.bambooPlain)
+                    .help("Claude (⌘J)")
+            }
         }
         .padding(.leading, 80) // clear of the window buttons
         .padding(.trailing, 12)

@@ -12,6 +12,9 @@ struct TabCommands: Commands {
             Button("Jump to…") { ui.showsQuickJump.toggle() }
                 .keyboardShortcut("k")
                 .disabled(ui.sheet != nil)
+            Button("Claude") { ui.showsClaude.toggle() }
+                .keyboardShortcut("j")
+                .disabled(ui.sheet != nil)
             Button("New tab") {
                 guard let id = model.workspace.activeTab?.connectionID else { return }
                 model.mutate { _ = $0.openTab(id) }

@@ -21,6 +21,8 @@ public final class AppModel {
     @ObservationIgnored let redis: RedisConnector
     @ObservationIgnored let elastic: ElasticConnector
     @ObservationIgnored let clickhouse: ClickHouseConnector
+    @ObservationIgnored let claude: ClaudeLauncher
+    @ObservationIgnored private var chats: [UUID: (connection: Connection, chat: ClaudeChat)] = [:]
     /// Live connections by tab, each with the settings it was opened from.
     @ObservationIgnored private var sessions: [UUID: (connection: Connection, session: any LiveSession)] = [:]
     @ObservationIgnored private var closing: [Task<Void, Never>] = []
@@ -30,13 +32,15 @@ public final class AppModel {
     public init(store: WorkspaceStore, secrets: SecretStore, maria: @escaping MariaConnector = RustMaria.connect,
                 redis: @escaping RedisConnector = RustRedis.connect,
                 elastic: @escaping ElasticConnector = RustElastic.connect,
-                clickhouse: @escaping ClickHouseConnector = RustClickHouse.connect) {
+                clickhouse: @escaping ClickHouseConnector = RustClickHouse.connect,
+                claude: @escaping ClaudeLauncher = RealClaude.launch) {
         self.store = store
         self.secrets = secrets
         self.maria = maria
         self.redis = redis
         self.elastic = elastic
         self.clickhouse = clickhouse
+        self.claude = claude
         libraryStore = QueryLibraryStore(beside: store.url)
         let loaded = libraryStore.load()
         library = loaded.library
@@ -212,6 +216,36 @@ public final class AppModel {
         return session
     }
 
+    /// The tab's conversation with Claude. Nil for engines Claude cannot read yet.
+    public func claudeChat(for tabID: UUID) -> ClaudeChat? {
+        _ = sessionGeneration
+        guard let tab = workspace.tabs.first(where: { $0.id == tabID }),
+              let connection = workspace.connection(tab.connectionID),
+              connection.engine == .mariadb || connection.engine == .clickhouse
+        else { return nil }
+        if let existing = chats[tabID] { return existing.chat }
+
+        let password = storedPassword(connection.id)
+        let tools: any DatabaseTools
+        let engine: String
+        if connection.engine == .mariadb {
+            engine = "MariaDB"
+            tools = MariaTools(config: mariaConfig(connection, password: password), connector: maria) { [weak self] in
+                self?.workspace.tabs.first { $0.id == tabID }?.database
+            }
+        } else {
+            engine = "ClickHouse"
+            tools = ClickHouseTools(config: clickHouseConfig(connection, password: password), connector: clickhouse)
+        }
+        let groupID = connection.groupID
+        let chat = ClaudeChat(engine: engine, tools: tools, asksFirst: { [weak self] in
+            // An unknown group is treated as one that asks.
+            self?.workspace.groups.first { $0.id == groupID }?.confirmsWrites ?? true
+        }, launcher: claude)
+        chats[tabID] = (connection, chat)
+        return chat
+    }
+
     /// Keeps what is run in the connection's history.
     private func recorder(_ connectionID: UUID) -> (String) -> Void {
         { [weak self] sql in
@@ -268,12 +302,20 @@ public final class AppModel {
             sessions[tab] = nil
             close(entry.session)
         }
+        for (tab, entry) in chats where !open.contains(tab) {
+            chats[tab] = nil
+            close(entry.chat)
+        }
     }
 
     private func drop(where stale: ((connection: Connection, session: any LiveSession)) -> Bool) {
         for (tab, entry) in sessions where stale(entry) {
             sessions[tab] = nil
             close(entry.session)
+        }
+        for (tab, entry) in chats where stale((entry.connection, entry.chat)) {
+            chats[tab] = nil
+            close(entry.chat)
         }
     }
 

@@ -16,6 +16,8 @@ final class FakeClickHouse: ClickHouseService {
     let failure = Mutex<CoreError?>(nil)
     let hook = Mutex<(@Sendable (String) async throws -> Void)?>(nil)
     let previewRows = Mutex(101)
+    let isConfined = Mutex(true)
+    var confined: Bool { isConfined.withLock { $0 } }
     let closes = Mutex(0)
 
     var connector: ClickHouseConnector {
