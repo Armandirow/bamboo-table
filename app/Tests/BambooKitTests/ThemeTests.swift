@@ -58,3 +58,11 @@ func accentReadsOnEverySurface(hex: String, dark: Bool) {
     let accent = Theme(dark: true, accentHex: "nonsense").accent
     #expect(accent.r == accent.g && accent.g == accent.b)
 }
+
+@Test(arguments: Palette.groupColors + ["#FFFF00"], [true, false])
+func codeColoursReadInTheEditor(hex: String, dark: Bool) {
+    let theme = Theme(dark: dark, accentHex: hex)
+    for style in [SyntaxStyle.keyword, .string, .number, .comment] {
+        #expect(theme.color(style).contrast(with: theme.field) >= 4.5, "\(style)")
+    }
+}

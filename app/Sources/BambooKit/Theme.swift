@@ -83,4 +83,15 @@ public struct Theme: Equatable, Sendable {
         accent = base.legible(on: dark ? field : sidebar)
         onAccent = accent.readableText
     }
+
+    /// Code is typed on the field colour.
+    public func color(_ style: SyntaxStyle) -> RGB {
+        let base = switch style {
+        case .keyword: accent
+        case .string: RGB(hex: "#E0A63A") ?? text
+        case .number: RGB(hex: "#5AA9E6") ?? text
+        case .comment: dim
+        }
+        return base.legible(on: field)
+    }
 }

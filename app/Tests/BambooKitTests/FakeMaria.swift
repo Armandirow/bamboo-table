@@ -7,6 +7,7 @@ import Synchronization
 final class FakeMaria: MariaService {
     struct Log: Sendable {
         var connects = 0
+        var columnLoads = 0
         var closes = 0
         var runs: [(String, Access)] = []
         var browses: [(table: String, filter: String?, sort: Sort?, offset: Int)] = []
@@ -15,6 +16,8 @@ final class FakeMaria: MariaService {
 
     let log = Mutex(Log())
     let failure = Mutex<CoreError?>(nil)
+    /// Answers the column request instead, and may wait or throw.
+    let columnsHook = Mutex<(@Sendable (String) async throws -> [TableColumns])?>(nil)
     let result = Mutex(FakeMaria.people)
     /// When set, browsing answers pages of a table this long.
     let tableSize = Mutex<Int?>(nil)
@@ -48,7 +51,9 @@ final class FakeMaria: MariaService {
         return TableStructure(columns: [], indexes: [])
     }
     func columns(_ database: String) async throws -> [TableColumns] {
+        log.withLock { $0.columnLoads += 1 }
         try check()
+        if let hook = columnsHook.withLock({ $0 }) { return try await hook(database) }
         return [TableColumns(table: "people", columns: ["id", "name"])]
     }
     func run(_ sql: String, access: Access) async throws -> QueryResult {

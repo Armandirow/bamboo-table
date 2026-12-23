@@ -20,7 +20,8 @@ struct QueryView: View {
     var body: some View {
         VSplitView {
             VStack(spacing: 6) {
-                SQLEditor(text: text, selection: $selection, insertion: $session.insertion)
+                SQLEditor(text: text, selection: $selection, insertion: $session.insertion,
+                          schema: session.schema)
                     .clipShape(.rect(cornerRadius: 8))
                 HStack {
                     Button("Run  ⌘↩") { run() }
