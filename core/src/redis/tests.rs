@@ -81,3 +81,126 @@ async fn connects_through_the_tunnel() {
     session.ping().await.unwrap();
     session.close().await;
 }
+
+/// Writes test data with full rights; the code under test only ever uses `reader`.
+pub(super) async fn admin(database: u8) -> ::redis::aio::MultiplexedConnection {
+    let url = format!("redis://:bamboo-test-pw@127.0.0.1:36379/{database}");
+    ::redis::Client::open(url).unwrap().get_multiplexed_async_connection().await.expect("scripts/test-db.sh up")
+}
+
+pub(super) async fn write(conn: &mut ::redis::aio::MultiplexedConnection, parts: &[&str]) {
+    let mut command = ::redis::cmd(parts[0]);
+    command.arg(&parts[1..]);
+    command.query_async::<::redis::Value>(conn).await.unwrap();
+}
+
+/// A prefix no other test or run uses.
+fn prefix(name: &str) -> String {
+    format!("t:{name}:{}", std::process::id())
+}
+
+fn plain(text: &str) -> RedisText {
+    RedisText { text: text.into(), binary: false, cut: false }
+}
+
+#[test]
+fn text_marks_binary_and_cuts_on_a_boundary() {
+    assert_eq!(text(&[0xff, 0x00, b'a'], 10), RedisText { text: "\\xff\\x00a".into(), binary: true, cut: false });
+    assert_eq!(text("éé".as_bytes(), 3), RedisText { text: "é".into(), binary: false, cut: true });
+    assert_eq!(text(b"abc", 3), plain("abc"));
+}
+
+#[tokio::test]
+#[ignore]
+async fn scan_finds_matching_keys() {
+    let (mut admin, p) = (admin(0).await, prefix("scan"));
+    for name in ["cache:1", "cache:2", "cache:3", "other"] {
+        write(&mut admin, &["SET", &format!("{p}:{name}"), "x", "EX", "300"]).await;
+    }
+    let session = RedisSession::connect(reader()).await.unwrap();
+    let (mut found, mut cursor) = (std::collections::BTreeSet::new(), 0);
+    loop {
+        let page = session.scan_keys(format!("{p}:cache:*"), cursor).await.unwrap();
+        found.extend(page.keys);
+        cursor = page.cursor;
+        if cursor == 0 {
+            break;
+        }
+    }
+    let expected: Vec<Vec<u8>> = (1..=3).map(|n| format!("{p}:cache:{n}").into_bytes()).collect();
+    assert_eq!(found.into_iter().collect::<Vec<_>>(), expected);
+}
+
+#[tokio::test]
+#[ignore]
+async fn reads_each_type() {
+    let (mut admin, p) = (admin(0).await, prefix("types"));
+    let key = |name: &str| format!("{p}:{name}");
+    for parts in [
+        vec!["SET", &key("string"), "hello"],
+        vec!["HSET", &key("hash"), "a", "1"],
+        vec!["RPUSH", &key("list"), "x", "y"],
+        vec!["SADD", &key("set"), "m"],
+        vec!["ZADD", &key("zset"), "2.5", "m"],
+        vec!["XADD", &key("stream"), "1-1", "f", "v"],
+    ] {
+        write(&mut admin, &["DEL", parts[1]]).await;
+        write(&mut admin, &parts).await;
+        write(&mut admin, &["EXPIRE", parts[1], "300"]).await;
+    }
+    let session = RedisSession::connect(reader()).await.unwrap();
+    let field = RedisField { name: plain("f"), value: plain("v") };
+    let expected = [
+        ("string", 5, RedisValue::Text { value: plain("hello") }),
+        ("hash", 1, RedisValue::Fields { fields: vec![RedisField { name: plain("a"), value: plain("1") }] }),
+        ("list", 2, RedisValue::Items { items: vec![plain("x"), plain("y")] }),
+        ("set", 1, RedisValue::Items { items: vec![plain("m")] }),
+        ("zset", 1, RedisValue::Scored { items: vec![RedisScored { member: plain("m"), score: 2.5 }] }),
+        ("stream", 1, RedisValue::Entries { entries: vec![RedisEntry { id: "1-1".into(), fields: vec![field] }] }),
+    ];
+    for (name, size, value) in expected {
+        let detail = session.key(key(name).into_bytes()).await.unwrap().unwrap();
+        assert_eq!((detail.type_name.as_str(), detail.size, detail.more), (name, size, false), "{name}");
+        assert_eq!(detail.value, value, "{name}");
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn long_values_say_there_is_more() {
+    let (mut admin, p) = (admin(0).await, prefix("long"));
+    let (list, string, set) = (format!("{p}:list"), format!("{p}:string"), format!("{p}:set"));
+    let items: Vec<String> = (0..500).map(|n| n.to_string()).collect();
+    for (command, key) in [("RPUSH", &list), ("SADD", &set)] {
+        write(&mut admin, &["DEL", key]).await;
+        let mut parts = vec![command, key.as_str()];
+        parts.extend(items.iter().map(String::as_str));
+        write(&mut admin, &parts).await;
+        write(&mut admin, &["EXPIRE", key, "300"]).await;
+    }
+    write(&mut admin, &["SET", &string, &"x".repeat(2 * 1_048_576), "EX", "300"]).await;
+    let session = RedisSession::connect(reader()).await.unwrap();
+    for key in [list, set] {
+        let detail = session.key(key.into_bytes()).await.unwrap().unwrap();
+        let RedisValue::Items { items } = detail.value else { panic!("not items") };
+        assert_eq!((items.len(), detail.size, detail.more), (200, 500, true));
+    }
+    let detail = session.key(string.into_bytes()).await.unwrap().unwrap();
+    let RedisValue::Text { value } = detail.value else { panic!("not text") };
+    assert_eq!((value.text.len(), value.cut, detail.size, detail.more), (1_048_576, true, 2_097_152, true));
+}
+
+#[tokio::test]
+#[ignore]
+async fn expiry_and_missing_keys() {
+    let (mut admin, p) = (admin(0).await, prefix("ttl"));
+    let (forever, soon) = (format!("{p}:forever"), format!("{p}:soon"));
+    write(&mut admin, &["SET", &forever, "x"]).await;
+    write(&mut admin, &["SET", &soon, "x", "EX", "100"]).await;
+    let session = RedisSession::connect(reader()).await.unwrap();
+    assert_eq!(session.key(forever.clone().into_bytes()).await.unwrap().unwrap().ttl_ms, None);
+    let ttl = session.key(soon.into_bytes()).await.unwrap().unwrap().ttl_ms.unwrap();
+    assert!(ttl > 0 && ttl <= 100_000);
+    assert_eq!(session.key(format!("{p}:absent").into_bytes()).await.unwrap(), None);
+    write(&mut admin, &["DEL", &forever]).await;
+}
