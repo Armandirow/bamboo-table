@@ -51,7 +51,7 @@ pub struct RedisSession;                                                        
 
 `read` pipelines, refuses any command not in the allow list with `CoreError::InvalidInput` before sending, waits at most 30 s (then drops the connection, like `give_up`). Errors: `WRONGPASS`/`NOAUTH` → `Auth`; I/O → `ConnectionLost`; `MOVED`/`ASK` → `Database { "Redis Cluster is not supported" }`; other server errors → `Database`. Connect timeout 10 s. TLS through a tunnel verifies the server's name, as MariaDB does.
 
-`test-db.sh up` also runs `bambootable-test-redis` (`redis:7.4`, `127.0.0.1:36379`, `--requirepass bamboo-test-pw`), waits for `PING`, and creates ACL user `reader` / `reader-pw` with `~* -@all` plus exactly the allowed commands. `down` removes it.
+`test-db.sh up` also runs `bambootable-test-redis` (`redis:7.4`, `127.0.0.1:36379`, `--requirepass bamboo-test-pw`), waits for `PING`, and creates ACL user `reader` / `reader-pw` with `~* -@all` plus exactly the allowed commands (`CLIENT` only as `+client|setinfo`, which the library sends on connect). `down` removes it.
 
 - [ ] **Step 1: Write failing tests** (all `#[ignore]` except the first)
 
