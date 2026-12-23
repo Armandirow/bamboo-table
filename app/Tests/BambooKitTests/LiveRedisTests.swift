@@ -10,7 +10,7 @@ import Testing
                              database: 1, tls: false, tunnel: nil)
     let session = RedisTabSession(config: config, prefix: "bull", connector: RustRedis.connect)
     await session.connect()
-    #expect(session.queues == ["legacy", "modern", "paused"])
+    #expect(session.queues == ["legacy", "modern", "paused", "paused5"])
     await session.select(queue: "legacy")
     #expect(session.jobState == .failed)
     await session.select(job: try #require(session.jobs.first).id)

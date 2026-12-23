@@ -296,9 +296,14 @@ public final class RedisTabSession: LiveSession {
 
     public func select(key name: Data) async {
         errorMessage = nil
+        (selectedKey, keyDetail, keyGone) = (name, nil, false)
+        await loadKey(name)
+    }
+
+    /// Reads the selected key, keeping what is shown until the answer is here.
+    private func loadKey(_ name: Data) async {
         keyAsked += 1
         let asked = keyAsked
-        (selectedKey, keyDetail, keyGone) = (name, nil, false)
         guard let answer = await attempt({ [try await $0.key(name)] }), asked == keyAsked else { return }
         keyDetail = answer.first.flatMap { $0 }
         keyGone = keyDetail == nil
@@ -306,19 +311,20 @@ public final class RedisTabSession: LiveSession {
 
     // MARK: Refresh
 
+    /// What is on screen first; looking for new queues or keys can take long on a large server.
     public func refresh() async {
         errorMessage = nil
         switch side {
         case .queues:
-            let selected = (queue, jobID)
+            if let queue {
+                await loadCounts(queue)
+                await loadJobs(page: page)
+                await loadJob()
+            }
             await loadQueues()
-            guard queue == selected.0 else { return }
-            await loadJobs(page: page)
-            if jobID == selected.1 { await loadJob() }
         case .keys:
-            let selected = selectedKey
+            if let selectedKey { await loadKey(selectedKey) }
             await scanKeys()
-            if let selected, selected == selectedKey { await select(key: selected) }
         }
     }
 }

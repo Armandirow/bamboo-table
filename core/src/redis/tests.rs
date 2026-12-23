@@ -233,7 +233,7 @@ async fn bull_finds_the_queues() {
             break;
         }
     }
-    assert_eq!(names.into_iter().collect::<Vec<_>>(), ["legacy", "modern", "paused"]);
+    assert_eq!(names.into_iter().collect::<Vec<_>>(), ["legacy", "modern", "paused", "paused5"]);
 }
 
 #[tokio::test]
@@ -247,6 +247,9 @@ async fn bull_counts_every_state() {
     assert_eq!(count(&session, "paused").await, [0, 0, 0, 0, 0, 1, 0, 0]);
     assert_eq!(listed(&session, "paused", JobState::Paused).await.len(), 1);
     assert!(listed(&session, "paused", JobState::Waiting).await.is_empty());
+    assert_eq!(count(&session, "paused5").await, [0, 0, 0, 0, 0, 2, 0, 0]);
+    let ids: Vec<String> = listed(&session, "paused5", JobState::Paused).await.into_iter().map(|j| j.id).collect();
+    assert_eq!(ids, ["1", "2"]);
 }
 
 #[tokio::test]
@@ -319,4 +322,50 @@ async fn bull_an_oversized_field_and_a_vanished_job() {
     let jobs = session.jobs(p.clone(), "q".into(), JobState::Waiting, 0).await.unwrap();
     assert_eq!(jobs.iter().map(|j| (j.id.as_str(), j.missing)).collect::<Vec<_>>(), [("7", false), ("gone", true)]);
     assert!(session.job(p, "q".into(), "nope".into()).await.unwrap().is_none());
+}
+
+/// Bytes the server has sent to all clients so far.
+async fn sent(conn: &mut ::redis::aio::MultiplexedConnection) -> u64 {
+    let info: String = ::redis::cmd("INFO").arg("stats").query_async(conn).await.unwrap();
+    let line = info.lines().find_map(|l| l.strip_prefix("total_net_output_bytes:")).unwrap();
+    line.trim().parse().unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn large_elements_are_not_all_downloaded() {
+    let (mut admin, p) = (admin(0).await, prefix("heavy"));
+    let big = "x".repeat(512 * 1024);
+    let keys = ["list", "set", "zset", "hash", "stream"].map(|kind| format!("{p}:{kind}"));
+    let [list, set, zset, hash, stream] = &keys;
+    for n in 0..40 {
+        let (member, n) = (format!("{n}{big}"), n.to_string());
+        write(&mut admin, &["RPUSH", list, &member]).await;
+        write(&mut admin, &["SADD", set, &member]).await;
+        write(&mut admin, &["ZADD", zset, &n, &member]).await;
+        write(&mut admin, &["HSET", hash, &n, &big]).await;
+        write(&mut admin, &["XADD", stream, "*", "f", &big]).await;
+    }
+    for key in &keys {
+        write(&mut admin, &["EXPIRE", key, "300"]).await;
+    }
+    let session = RedisSession::connect(reader()).await.unwrap();
+    for key in &keys {
+        let before = sent(&mut admin).await;
+        let detail = session.key(key.clone().into_bytes()).await.unwrap().unwrap();
+        // 20 MB are stored; other tests add a little to what the server sends meanwhile.
+        let downloaded = sent(&mut admin).await - before;
+        assert!(downloaded < 10 * 1_048_576, "{key}: {downloaded} bytes");
+        let shown = match detail.value {
+            RedisValue::Items { items } => items.len(),
+            RedisValue::Scored { items } => items.len(),
+            RedisValue::Fields { fields } => fields.len(),
+            RedisValue::Entries { entries } => entries.len(),
+            other => panic!("{other:?}"),
+        };
+        assert!((1..=10).contains(&shown) && detail.more && detail.size == 40, "{key}: {shown}");
+    }
+    for key in &keys {
+        write(&mut admin, &["DEL", key]).await;
+    }
 }

@@ -70,7 +70,7 @@ pub struct JobDetail {
     pub processed_ms: Option<u64>,
 }
 
-/// One queue's keys, and whether it is paused without a list of its own (BullMQ 6).
+/// One queue's keys, and whether its paused jobs stay in `wait` (BullMQ 6; 5 moves them to `paused`).
 struct Queue {
     base: String,
     paused_in_place: bool,
@@ -119,7 +119,9 @@ impl RedisSession {
         let mut paused = command("HGET", format!("{base}:meta").as_bytes());
         paused.arg("paused");
         let paused: Option<Vec<u8>> = self.one(paused).await?;
-        Ok(Queue { base, paused_in_place: paused.is_some() })
+        let moved = command("LLEN", format!("{base}:paused").as_bytes());
+        let paused_in_place = paused.is_some() && self.one::<u64>(moved).await? == 0;
+        Ok(Queue { base, paused_in_place })
     }
 
     async fn ids(&self, queue: &Queue, state: JobState, offset: u64) -> Result<Vec<String>, CoreError> {

@@ -9,6 +9,8 @@ use crate::CoreError;
 const ITEMS: usize = 200;
 /// Bytes shown of one piece of text.
 pub(crate) const TEXT: usize = 1_048_576;
+/// Bytes of a collection after which no more of it is read.
+const COLLECTION: usize = 4 * TEXT;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RedisText {
@@ -101,11 +103,7 @@ impl RedisSession {
     /// Size and value, by type.
     async fn value(&self, type_name: &str, key: &[u8]) -> Result<(u64, RedisValue), CoreError> {
         let item = |bytes: Vec<u8>| text(&bytes, TEXT);
-        let fields = |flat: Vec<Vec<u8>>| -> Vec<RedisField> {
-            flat.chunks_exact(2)
-                .map(|pair| RedisField { name: text(&pair[0], TEXT), value: text(&pair[1], TEXT) })
-                .collect()
-        };
+        let field = |name: &[u8], value: &[u8]| RedisField { name: text(name, TEXT), value: text(value, TEXT) };
         Ok(match type_name {
             "string" => {
                 let size = self.one(command("STRLEN", key)).await?;
@@ -117,56 +115,136 @@ impl RedisSession {
             }
             "hash" => {
                 let size = self.one(command("HLEN", key)).await?;
-                let mut found = fields(self.gather("HSCAN", key, ITEMS * 2).await?);
-                found.truncate(ITEMS);
-                (size, RedisValue::Fields { fields: found })
+                let found = self.gather("HSCAN", key, 2).await?;
+                let fields = found.chunks_exact(2).map(|pair| field(&pair[0], &pair[1])).collect();
+                (size, RedisValue::Fields { fields })
             }
             "set" => {
                 let size = self.one(command("SCARD", key)).await?;
-                let mut found = self.gather("SSCAN", key, ITEMS).await?;
-                found.truncate(ITEMS);
+                let found = self.gather("SSCAN", key, 1).await?;
                 (size, RedisValue::Items { items: found.into_iter().map(item).collect() })
             }
             "list" => {
                 let size = self.one(command("LLEN", key)).await?;
-                let mut read = command("LRANGE", key);
-                read.arg(0).arg(ITEMS - 1);
-                let found: Vec<Vec<u8>> = self.one(read).await?;
-                (size, RedisValue::Items { items: found.into_iter().map(item).collect() })
+                let (mut items, mut budget) = (Vec::new(), Budget::new());
+                while let Some(count) = budget.next(items.len()) {
+                    let mut read = command("LRANGE", key);
+                    read.arg(items.len()).arg(items.len() + count - 1);
+                    let found: Vec<Vec<u8>> = self.one(read).await?;
+                    let done = found.len() < count;
+                    for bytes in found {
+                        budget.spend(bytes.len());
+                        items.push(item(bytes));
+                    }
+                    if done {
+                        break;
+                    }
+                }
+                (size, RedisValue::Items { items })
             }
             "zset" => {
                 let size = self.one(command("ZCARD", key)).await?;
-                let mut read = command("ZRANGE", key);
-                read.arg(0).arg(ITEMS - 1).arg("WITHSCORES");
-                let found: Vec<(Vec<u8>, f64)> = self.one(read).await?;
-                let items = found.into_iter().map(|(m, score)| RedisScored { member: item(m), score }).collect();
+                let (mut items, mut budget) = (Vec::new(), Budget::new());
+                while let Some(count) = budget.next(items.len()) {
+                    let mut read = command("ZRANGE", key);
+                    read.arg(items.len()).arg(items.len() + count - 1).arg("WITHSCORES");
+                    let found: Vec<(Vec<u8>, f64)> = self.one(read).await?;
+                    let done = found.len() < count;
+                    for (member, score) in found {
+                        budget.spend(member.len());
+                        items.push(RedisScored { member: item(member), score });
+                    }
+                    if done {
+                        break;
+                    }
+                }
                 (size, RedisValue::Scored { items })
             }
             "stream" => {
                 let size = self.one(command("XLEN", key)).await?;
-                let mut read = command("XREVRANGE", key);
-                read.arg("+").arg("-").arg("COUNT").arg(ITEMS);
-                let found: Vec<(String, Vec<Vec<u8>>)> = self.one(read).await?;
-                let entries = found.into_iter().map(|(id, flat)| RedisEntry { id, fields: fields(flat) }).collect();
+                let (mut entries, mut budget) = (Vec::new(), Budget::new());
+                let mut newest = String::from("+");
+                while let Some(count) = budget.next(entries.len()) {
+                    let mut read = command("XREVRANGE", key);
+                    read.arg(&newest).arg("-").arg("COUNT").arg(count);
+                    let found: Vec<(String, Vec<Vec<u8>>)> = self.one(read).await?;
+                    let done = found.len() < count;
+                    let older = found.last().and_then(|(id, _)| before(id));
+                    for (id, flat) in found {
+                        budget.spend(flat.iter().map(Vec::len).sum());
+                        let fields = flat.chunks_exact(2).map(|pair| field(&pair[0], &pair[1])).collect();
+                        entries.push(RedisEntry { id, fields });
+                    }
+                    match older {
+                        Some(id) if !done => newest = id,
+                        _ => break,
+                    }
+                }
                 (size, RedisValue::Entries { entries })
             }
             _ => (0, RedisValue::Unsupported),
         })
     }
 
-    /// Repeats HSCAN or SSCAN until `enough` pieces are here or there are no more.
-    async fn gather(&self, scan: &str, key: &[u8], enough: usize) -> Result<Vec<Vec<u8>>, CoreError> {
-        let (mut found, mut cursor) = (Vec::new(), 0u64);
-        loop {
+    /// Steps of HSCAN or SSCAN, `width` pieces to an element, until enough is here or there is no more.
+    async fn gather(&self, scan: &str, key: &[u8], width: usize) -> Result<Vec<Vec<u8>>, CoreError> {
+        let (mut found, mut cursor, mut budget) = (Vec::new(), 0u64, Budget::new());
+        while let Some(count) = budget.next(found.len() / width) {
             let mut read = command(scan, key);
-            read.arg(cursor).arg("COUNT").arg(ITEMS);
+            read.arg(cursor).arg("COUNT").arg(count);
             let (next, part): (u64, Vec<Vec<u8>>) = self.one(read).await?;
+            for element in part.chunks(width) {
+                budget.spend(element.iter().map(Vec::len).sum());
+            }
             found.extend(part);
             cursor = next;
-            if cursor == 0 || found.len() >= enough {
-                return Ok(found);
+            if cursor == 0 {
+                break;
             }
         }
+        // A small collection comes whole, whatever was asked for.
+        found.truncate(ITEMS * width);
+        Ok(found)
+    }
+}
+
+/// How many elements to ask for next. It starts with one and asks for more only as far
+/// as their size allows, so that large ones are not all downloaded to be thrown away.
+struct Budget {
+    spent: usize,
+    largest: usize,
+    step: usize,
+}
+
+impl Budget {
+    fn new() -> Self {
+        Self { spent: 0, largest: 1, step: 1 }
+    }
+
+    fn spend(&mut self, bytes: usize) {
+        self.spent += bytes;
+        self.largest = self.largest.max(bytes);
+    }
+
+    /// None when enough elements or bytes are here.
+    fn next(&mut self, have: usize) -> Option<usize> {
+        if have >= ITEMS || self.spent >= COLLECTION {
+            return None;
+        }
+        let fits = ((COLLECTION - self.spent) / self.largest).max(1);
+        let count = self.step.min(fits).min(ITEMS - have);
+        self.step = (self.step * 4).min(ITEMS);
+        Some(count)
+    }
+}
+
+/// The stream id just before this one.
+fn before(id: &str) -> Option<String> {
+    let (time, sequence) = id.split_once('-')?;
+    let (time, sequence): (u64, u64) = (time.parse().ok()?, sequence.parse().ok()?);
+    match sequence.checked_sub(1) {
+        Some(sequence) => Some(format!("{time}-{sequence}")),
+        None => Some(format!("{}-{}", time.checked_sub(1)?, u64::MAX)),
     }
 }
 

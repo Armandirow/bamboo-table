@@ -1,6 +1,8 @@
 // Fills database 1 with queues written by the real libraries, for the tests to read.
 const Bull = require('bull');
 const { Queue, Worker } = require('bullmq');
+// Version 5 keeps a paused queue's jobs in another list than version 6.
+const { Queue: Queue5 } = require('bullmq5');
 
 const redis = { host: 'bambootable-test-redis', port: 6379, password: 'bamboo-test-pw', db: 1 };
 const data = (outcome) => ({ to: 'ana@example.com', outcome });
@@ -44,6 +46,11 @@ async function fill(queue, startWorker) {
   const paused = new Queue('paused', { connection: redis });
   await paused.pause();
   await paused.add('send-welcome', data('waits'));
+
+  const paused5 = new Queue5('paused5', { connection: redis });
+  await paused5.add('send-welcome', data('waits'));
+  await paused5.pause();
+  await paused5.add('send-welcome', data('waits'));
 
   // Leaves the busy jobs active, as a running server would.
   process.exit(0);

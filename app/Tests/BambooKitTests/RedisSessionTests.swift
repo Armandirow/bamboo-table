@@ -162,6 +162,35 @@ private func calls(_ fake: FakeRedis) -> [String] { fake.data.withLock { $0.call
     #expect(session.queues == ["invoices"] && session.queue == "invoices")
 }
 
+@Test @MainActor func refreshShowsWhatIsOnScreenBeforeScanningAgain() async {
+    let fake = FakeRedis()
+    let session = await connected(fake)
+    await session.select(job: "1")
+    let queues = Gate()
+    fake.hook.withLock { $0 = { call in if call == "scanQueues bull 0" { await queues.wait() } } }
+    fake.data.withLock {
+        $0.jobs = [FakeRedis.summary("2")]
+        $0.details["1"] = nil
+    }
+    let first = Task { await session.refresh() }
+    await queues.arrival()
+    #expect(session.jobs.map(\.id) == ["2"] && session.jobGone)
+    await queues.open()
+    await first.value
+
+    session.side = .keys
+    await session.scanKeys()
+    await session.select(key: Data("cache:1".utf8))
+    let keys = Gate()
+    fake.hook.withLock { $0 = { call in if call == "scanKeys * 0" { await keys.wait() } } }
+    fake.data.withLock { $0.keys[Data("cache:1".utf8)] = FakeRedis.text("new value") }
+    let second = Task { await session.refresh() }
+    await keys.arrival()
+    #expect(session.keyDetail == FakeRedis.text("new value"))
+    await keys.open()
+    await second.value
+}
+
 @Test @MainActor func aRefusedCommandKeepsTheScreen() async {
     let fake = FakeRedis()
     let session = await connected(fake)
