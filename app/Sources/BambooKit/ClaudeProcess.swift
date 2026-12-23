@@ -50,6 +50,14 @@ func claudeArguments(mcpConfig: String, systemPrompt: String) -> [String] {
      "--system-prompt", systemPrompt]
 }
 
+/// Where the tools are. A call may wait for the user's Run, and a query for minutes, so it gets an hour
+/// instead of Claude Code's one minute.
+func claudeToolConfig(url: URL, token: String) throws -> Data {
+    let server: [String: Any] = ["type": "http", "url": url.absoluteString, "timeout": 3_600_000,
+                                 "headers": ["Authorization": "Bearer \(token)"]]
+    return try JSONSerialization.data(withJSONObject: ["mcpServers": ["bamboo": server]])
+}
+
 /// The user's sign-in, never an API key that happens to be set, nor the marks of a Claude Code we run inside.
 func claudeEnvironment(_ current: [String: String]) -> [String: String] {
     var environment = current.filter { name, _ in
@@ -87,10 +95,8 @@ public final class RealClaude: ClaudeProcess {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         // In a file only the user can read: arguments can be seen by others.
         config = folder.appending(path: "tools-\(UUID().uuidString).json")
-        let servers = ["mcpServers": ["bamboo": ["type": "http", "url": toolURL.absoluteString,
-                                                 "headers": ["Authorization": "Bearer \(token)"]] as [String: Any]]]
         guard FileManager.default.createFile(atPath: config.path,
-                                             contents: try JSONSerialization.data(withJSONObject: servers),
+                                             contents: try claudeToolConfig(url: toolURL, token: token),
                                              attributes: [.posixPermissions: 0o600])
         else { throw CocoaError(.fileWriteUnknown) }
 

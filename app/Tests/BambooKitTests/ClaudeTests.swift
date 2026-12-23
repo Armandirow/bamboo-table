@@ -95,6 +95,74 @@ final class FakeClaude: ClaudeProcess {
     var errors: String { "boom" }
 }
 
+@Test func claudeGetsColumnNamesNullsAndWholeRows() {
+    let columns = ["id", "note"].map { ResultColumn(name: $0, typeName: "", source: nil) }
+    let text = Cell.text(value: "a\tb\nc", truncated: false)
+    let table = claudeTable(columns, [[text, .null], [.text(value: "", truncated: false), .binary(bytes: 4)]])
+    #expect(table.text == "id\tnote\na\\tb\\nc\tNULL\n\t<4 bytes>" && table.rows == 2)
+    let wide = claudeTable(columns, Array(repeating: [.text(value: String(repeating: "x", count: 900), truncated: false), .null], count: 100))
+    #expect(wide.rows < 100 && wide.rows > 10 && wide.text.hasSuffix("\tNULL") && wide.text.count <= 20_000)
+}
+
+@Test func claudeWaitsAsLongAsTheUserDoes() throws {
+    let data = try claudeToolConfig(url: URL(string: "http://127.0.0.1:1/mcp")!, token: "t")
+    let config = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let server = (config["mcpServers"] as? [String: Any])?["bamboo"] as? [String: Any]
+    #expect(server?["timeout"] as? Int == 3_600_000)
+}
+
+@Test @MainActor func anApprovalDiesWithClaude() async {
+    let (chat, process, tools) = chat(asks: true)
+    await chat.send("go", context: "")
+    let asked = Task { await chat.call("run_query", ["sql": "SELECT 1"]) }
+    await settle { chat.waiting != nil }
+    process.output.finish()
+    #expect(await asked.value.isError && chat.waiting == nil && tools.ran.withLock { $0.isEmpty })
+    await chat.close()
+}
+
+@Test @MainActor func aLostConnectionIsOpenedAgain() async throws {
+    let fake = FakeMaria()
+    let config = mariaConfig(Connection(groupID: UUID(), name: "m", engine: .mariadb, host: "h", port: 3306), password: nil)
+    let tools = MariaTools(config: config, connector: fake.connector, database: { "shop" })
+    _ = try await tools.tables()
+    fake.failure.withLock { $0 = .ConnectionLost(message: "gone") }
+    await #expect(throws: CoreError.self) { try await tools.tables() }
+    fake.failure.withLock { $0 = nil }
+    _ = try await tools.tables()
+    #expect(fake.log.withLock { $0.connects } == 2 && fake.log.withLock { $0.runs.filter { $0.0.hasPrefix("USE") }.count } == 2)
+    for sql in ["SELECT * FROM people LOCK IN SHARE MODE", "SELECT get_lock('deploy', 10)"] {
+        await #expect(throws: (any Error).self, "\(sql)") { try await tools.run(sql: sql) }
+    }
+}
+
+@Test @MainActor func aCancelledQueryIsNotSentAfterConnecting() async throws {
+    let fake = FakeClickHouse()
+    let (gate, open) = AsyncStream.makeStream(of: Void.self)
+    let config = clickHouseConfig(Connection(groupID: UUID(), name: "c", engine: .clickhouse, host: "h", port: 8123), password: nil)
+    let tools = ClickHouseTools(config: config) { config in
+        for await _ in gate { break }
+        return try await fake.connector(config)
+    }
+    let work = Task { try await tools.run(sql: "SELECT late") }
+    try await Task.sleep(for: .milliseconds(20))
+    await tools.cancel()
+    open.yield()
+    await #expect(throws: (any Error).self) { try await work.value }
+    #expect(fake.calls.withLock { !$0.contains("SELECT late") })
+}
+
+@Test @MainActor func claudeIsHeldBackWhereItCouldReachOutAndTablesAreCut() async throws {
+    let fake = FakeClickHouse()
+    fake.isConfined.withLock { $0 = false }
+    let config = clickHouseConfig(Connection(groupID: UUID(), name: "c", engine: .clickhouse, host: "h", port: 8123), password: nil)
+    let tools = ClickHouseTools(config: config, connector: fake.connector)
+    await #expect(throws: (any Error).self) { try await tools.run(sql: "SELECT 1") }
+    #expect(fake.calls.withLock { !$0.contains("SELECT 1") })
+    let long = clipped(String(repeating: "t\n", count: 100_000))
+    #expect(long.count < 41_000 && long.contains("cut"))
+}
+
 final class FakeTools: DatabaseTools {
     let ran = Mutex<[String]>([])
     let cancels = Mutex(0)

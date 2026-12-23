@@ -114,7 +114,9 @@ public final class ClaudeChat: LiveSession {
         if let process { return process }
         let asked = conversation
         let server = try await MCPServer.start(tools: Self.toolList) { [weak self] name, arguments in
-            await self?.call(name, arguments) ?? ToolReply(text: "The conversation has ended.", isError: true)
+            // A straggler from an earlier conversation must not land in this one.
+            await self?.call(name, arguments, conversation: asked)
+                ?? ToolReply(text: "The conversation has ended.", isError: true)
         }
         do {
             let process = try launcher(server.url, server.token, prompt)
@@ -153,6 +155,7 @@ public final class ClaudeChat: LiveSession {
             if let error, !stopped { _ = add(.note(error)) }
             writing = nil
             isBusy = false
+            refuseWaiting()
         case nil:
             break
         }
@@ -162,14 +165,20 @@ public final class ClaudeChat: LiveSession {
         guard asked == conversation else { return }
         if isBusy { _ = add(.note("Claude Code stopped. \(process.errors)")) }
         isBusy = false
+        refuseWaiting()
         self.process = nil
         server?.stop()
         server = nil
     }
 
+    /// Nobody is left to hear the answer.
+    private func refuseWaiting() {
+        if let waiting { answer(waiting, allow: false) }
+    }
+
     /// A tool Claude asked for.
-    func call(_ name: String, _ arguments: [String: String]) async -> ToolReply {
-        let (previous, asked) = (queue, conversation)
+    func call(_ name: String, _ arguments: [String: String], conversation earlier: Int? = nil) async -> ToolReply {
+        let (previous, asked) = (queue, earlier ?? conversation)
         let task = Task {
             _ = await previous?.value
             return await self.perform(name, arguments, conversation: asked)
@@ -212,9 +221,9 @@ public final class ClaudeChat: LiveSession {
             let shown = Array(result.rows.prefix(Self.rowsForClaude))
             let preview = copyText(.chat, columns: result.columns, rows: Array(shown.prefix(20))).text
             set(id, .query(sql, .done(preview: preview, rows: result.rows.count)))
-            var text = String(copyText(.tsv, columns: result.columns, rows: shown).text.prefix(Self.charactersForClaude))
-            let more = result.rows.count > shown.count || result.capped
-            text = "\(result.rows.count)\(result.capped ? "+" : "") rows\(more ? ", the first \(shown.count) follow" : "")\n\(text)"
+            let table = claudeTable(result.columns, shown)
+            let more = result.rows.count > table.rows || result.capped
+            let text = "\(result.rows.count)\(result.capped ? "+" : "") rows\(more ? ", the first \(table.rows) follow" : "")\n\(table.text)"
             return ToolReply(text: text, isError: false)
         } catch {
             set(id, .query(sql, .failed(message(of: error))))
@@ -250,12 +259,36 @@ public final class ClaudeChat: LiveSession {
 
     private func end() async {
         conversation += 1
-        if let waiting { answer(waiting, allow: false) }
-        await tools.cancel()
+        refuseWaiting()
+        // Claude first: cancelling a query can take a while.
         process?.terminate()
         server?.stop()
         (process, server, queue, isBusy) = (nil, nil, nil, false)
+        await tools.cancel()
     }
+}
+
+/// A result for Claude: the column names, then whole rows while there is room. NULL is told from empty.
+func claudeTable(_ columns: [ResultColumn], _ rows: [[Cell]], limit: Int = 20_000) -> (text: String, rows: Int) {
+    func escaped(_ text: String) -> String {
+        text.replacingOccurrences(of: "\t", with: "\\t").replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\r")
+    }
+    var text = columns.map { escaped($0.name) }.joined(separator: "\t")
+    var count = 0
+    for row in rows {
+        let line = row.map { cell in
+            switch cell {
+            case .null: "NULL"
+            case .binary(let bytes): "<\(bytes) bytes>"
+            case .text(let value, _): escaped(value)
+            }
+        }.joined(separator: "\t")
+        guard text.count + line.count < limit else { break }
+        text += "\n" + line
+        count += 1
+    }
+    return (text, count)
 }
 
 public enum MessageBlock: Equatable, Sendable {

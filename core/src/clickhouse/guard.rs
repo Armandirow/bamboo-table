@@ -17,8 +17,42 @@ pub fn reads(sql: &str) -> bool {
             break;
         }
     }
-    let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
-    READS.iter().any(|word| rest[..end].eq_ignore_ascii_case(word)) && !says_parallel(sql)
+    let (word, after) = split_word(rest);
+    let describes = word.eq_ignore_ascii_case("DESCRIBE") || word.eq_ignore_ascii_case("DESC");
+    READS.iter().any(|read| word.eq_ignore_ascii_case(read))
+        && !says_parallel(sql)
+        && (!describes || names_a_table(after))
+}
+
+fn split_word(text: &str) -> (&str, &str) {
+    text.split_at(text.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(text.len()))
+}
+
+/// `DESCRIBE` of a table function reaches other servers even while reading only, so nothing but a
+/// table's name may follow.
+fn names_a_table(after: &str) -> bool {
+    let mut rest = after.trim();
+    rest = rest.strip_suffix(';').unwrap_or(rest).trim_end();
+    let (word, past) = split_word(rest);
+    if word.eq_ignore_ascii_case("TABLE") && past.starts_with(|c: char| c.is_ascii_whitespace()) {
+        rest = past.trim_start();
+    }
+    let Some(mut left) = past_name(rest) else { return false };
+    if let Some(table) = left.strip_prefix('.') {
+        let Some(after_table) = past_name(table) else { return false };
+        left = after_table;
+    }
+    left.is_empty()
+}
+
+/// Past one plain or quoted name. Quoted ones with escapes are not understood, so refused.
+fn past_name(text: &str) -> Option<&str> {
+    if let Some(quote) = text.chars().next().filter(|c| matches!(c, '`' | '"')) {
+        let (name, after) = text[1..].split_once(quote)?;
+        return (!name.is_empty() && !name.contains('\\')).then_some(after);
+    }
+    let (name, after) = split_word(text);
+    (!name.is_empty()).then_some(after)
 }
 
 /// `PARALLEL WITH` chains another statement, which the server runs even as it reports an error. Refused

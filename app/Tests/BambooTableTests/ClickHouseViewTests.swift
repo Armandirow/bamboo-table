@@ -6,6 +6,7 @@ import Testing
 @testable import BambooTable
 
 private struct StubClickHouse: ClickHouseService {
+    var confined: Bool { true }
     func tables() async throws -> [ChTable] {
         [ChTable(database: "default", name: "events", engine: "MergeTree", rows: 3, bytes: 2048)]
     }
