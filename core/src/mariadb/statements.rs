@@ -190,6 +190,25 @@ pub fn classify(sql: String) -> StatementKind {
     }
 }
 
+/// Whether a statement may carry a password, so that it is not kept in the history.
+/// It errs on the side of yes.
+#[uniffi::export]
+pub fn sets_password(sql: String) -> bool {
+    let writes = classify(sql.clone()) == StatementKind::Write;
+    let tokens: Vec<(Kind, String)> =
+        meaningful(&sql).into_iter().map(|(kind, text)| (kind, text.to_ascii_uppercase())).collect();
+    tokens.iter().enumerate().any(|(i, (kind, text))| {
+        let name = *kind == Kind::Word || (*kind == Kind::Quoted && text.starts_with('`'));
+        let password = text.contains("PASSWORD");
+        let secret = password || text.contains("IDENTIFIED");
+        match kind {
+            Kind::Executable => secret,
+            _ if !name => false,
+            _ => (writes && secret) || (password && tokens.get(i + 1).is_some_and(|next| next.1 == "(")),
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,6 +241,21 @@ mod tests {
         let parts = split_statements("SELECT '🎋';\n SELECT 2".into());
         assert_eq!((parts[0].start, parts[0].end), (0, 11));
         assert_eq!((parts[1].start, parts[1].end), (14, 22));
+    }
+
+    #[test]
+    fn finds_password_statements() {
+        for sql in [
+            "CREATE USER a IDENTIFIED BY 'x'", "GRANT SELECT ON *.* TO a IDENTIFIED BY 'x'",
+            "SET PASSWORD = 'x'", "ALTER USER a IDENTIFIED VIA mysql_native_password USING 'h'",
+            "CHANGE MASTER TO MASTER_PASSWORD='x'", "SELECT PASSWORD('x')",
+            "UPDATE users SET `password_hash` = 'x'", "/*! SET PASSWORD = 'x' */",
+        ] {
+            assert!(sets_password(sql.into()), "{sql}");
+        }
+        for sql in ["SELECT password FROM users", "SELECT 'identified by'", "DELETE FROM t -- password"] {
+            assert!(!sets_password(sql.into()), "{sql}");
+        }
     }
 
     #[test]

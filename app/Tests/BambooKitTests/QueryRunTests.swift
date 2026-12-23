@@ -122,3 +122,16 @@ private func runs(_ fake: FakeMaria) -> [String] {
     #expect(session.pendingCount == 1)
     #expect(session.applyFailure?.message.contains("may already be written") == true)
 }
+
+@Test @MainActor func everyStatementSentIsReported() async {
+    let fake = FakeMaria()
+    let session = await connectedSession(fake, confirms: true)
+    var sent: [String] = []
+    session.onRun = { sent.append($0) }
+    await session.run(sql: "DELETE FROM people", selection: caret(0))
+    #expect(sent.isEmpty)
+    await session.confirm()
+    fake.failure.withLock { $0 = .Database(message: "no") }
+    await session.run(sql: "SELECT nope", selection: caret(0))
+    #expect(sent == ["DELETE FROM people", "SELECT nope"])
+}

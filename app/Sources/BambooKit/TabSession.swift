@@ -62,6 +62,8 @@ public final class TabSession {
     @ObservationIgnored private var serverDatabase: String?
 
     @ObservationIgnored public var onViewChange: ((String?, String?, ViewMode) -> Void)?
+    /// Told of each statement of the query view as it is sent.
+    @ObservationIgnored public var onRun: ((String) -> Void)?
     @ObservationIgnored let confirmsWrites: () -> Bool
     @ObservationIgnored private let connector: MariaConnector
     @ObservationIgnored private(set) var service: (any MariaService)?
@@ -306,6 +308,7 @@ public final class TabSession {
         isRunning = true
         defer { isRunning = false }
         queryError = nil
+        onRun?(statement)
         do {
             if let database, database != serverDatabase {
                 _ = try await service.run("USE `\(database.replacingOccurrences(of: "`", with: "``"))`", access: .readWrite)

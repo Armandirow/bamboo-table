@@ -6,10 +6,13 @@ import Observation
 @MainActor @Observable
 public final class AppModel {
     public private(set) var workspace = Workspace()
+    public private(set) var library = QueryLibrary()
     /// A problem to tell the user about.
     public var notice: String?
 
     @ObservationIgnored private let store: WorkspaceStore
+    @ObservationIgnored private let libraryStore: QueryLibraryStore
+    @ObservationIgnored private var canSaveLibrary = true
     @ObservationIgnored private let secrets: SecretStore
     /// False when the file on disk must not be overwritten.
     @ObservationIgnored private var canSave = true
@@ -25,6 +28,11 @@ public final class AppModel {
         self.store = store
         self.secrets = secrets
         self.maria = maria
+        libraryStore = QueryLibraryStore(beside: store.url)
+        let loaded = libraryStore.load()
+        library = loaded.library
+        canSaveLibrary = loaded.canSave
+        notice = loaded.notice
         do {
             switch try store.load() {
             case .loaded(let loaded):
@@ -45,9 +53,26 @@ public final class AppModel {
     }
 
     public func mutate(_ change: (inout Workspace) -> Void) {
+        let before = Set(workspace.connections.map(\.id))
         change(&workspace)
         dropStaleSessions()
         flush()
+        // Only what this change removed: a workspace that failed to load must not empty the library.
+        let removed = before.subtracting(workspace.connections.map(\.id))
+        if !removed.isEmpty {
+            editLibrary { library in removed.forEach { library.remove(connection: $0) } }
+        }
+    }
+
+    public func editLibrary(_ change: (inout QueryLibrary) -> Void) {
+        let before = library
+        change(&library)
+        guard canSaveLibrary, library != before else { return }
+        do {
+            try libraryStore.save(library)
+        } catch {
+            notice = "Could not save your queries. \(error.localizedDescription)"
+        }
     }
 
     /// Like `mutate`, but saves shortly after typing pauses.
@@ -129,6 +154,11 @@ public final class AppModel {
         session.restore(database: tab.database, table: tab.table, mode: tab.mode ?? .content)
         session.onViewChange = { [weak self] database, table, mode in
             self?.mutate { $0.setView(database: database, table: table, mode: mode, tab: tabID) }
+        }
+        let connectionID = connection.id
+        session.onRun = { [weak self] sql in
+            guard self?.workspace.connection(connectionID) != nil else { return }
+            self?.editLibrary { $0.record(sql, connection: connectionID) }
         }
         sessions[tabID] = (connection, session)
         return session
