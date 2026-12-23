@@ -119,6 +119,7 @@ struct ClaudeConversation: View {
                     switch block {
                     case .text(let text): Text(formatted(text)).textSelection(.enabled)
                     case .code(let code): codeBlock(code)
+                    case .table(let rows): table(rows)
                     }
                 }
             }
@@ -126,6 +127,23 @@ struct ClaudeConversation: View {
             query(entry.id, sql, state)
         case .note(let text):
             Label(text, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).textSelection(.enabled)
+        }
+    }
+
+    private func table(_ rows: [[String]]) -> some View {
+        ScrollView(.horizontal) {
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                    GridRow {
+                        ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
+                            Text(formatted(cell)).fontWeight(index == 0 ? .semibold : .regular).fixedSize()
+                        }
+                    }
+                    if index == 0 { BambooRule() }
+                }
+            }
+            .textSelection(.enabled)
+            .padding(.bottom, 6)
         }
     }
 

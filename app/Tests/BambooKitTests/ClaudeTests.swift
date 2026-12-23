@@ -205,3 +205,10 @@ final class FakeTools: DatabaseTools {
     await model.sessionsClosed()
     #expect(fake.closes.withLock { $0 } == 1)
 }
+
+@Test func markdownTablesAreRead() {
+    let blocks = messageBlocks("Stats:\n| Country | n |\n|:--|--:|\n| BE | 1 |\n| a \\| b |\nend")
+    #expect(blocks == [.text("Stats:"), .table([["Country", "n"], ["BE", "1"], ["a | b", ""]]), .text("end")])
+    #expect(messageBlocks("| not a table") == [.text("| not a table")])
+    #expect(messageBlocks("```\n| a |\n|---|\n```") == [.code("| a |\n|---|")])
+}

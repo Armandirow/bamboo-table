@@ -261,6 +261,8 @@ public final class ClaudeChat: LiveSession {
 public enum MessageBlock: Equatable, Sendable {
     case text(String)
     case code(String)
+    /// The header row first, every row as wide as it.
+    case table([[String]])
 }
 
 /// A message split at its ``` fences, an unfinished one included.
@@ -270,7 +272,8 @@ public func messageBlocks(_ message: String) -> [MessageBlock] {
     var code = false
     func close() {
         let text = lines.joined(separator: "\n").trimmingCharacters(in: .newlines)
-        if !text.isEmpty { blocks.append(code ? .code(text) : .text(text)) }
+        if code, !text.isEmpty { blocks.append(.code(text)) }
+        if !code, !text.isEmpty { blocks += withTables(lines) }
         lines = []
     }
     for line in message.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -279,6 +282,46 @@ public func messageBlocks(_ message: String) -> [MessageBlock] {
             code.toggle()
         } else {
             lines.append(line)
+        }
+    }
+    close()
+    return blocks
+}
+
+/// Text with its Markdown tables set apart.
+private func withTables(_ lines: [Substring]) -> [MessageBlock] {
+    var blocks: [MessageBlock] = []
+    var prose: [Substring] = []
+    var index = 0
+    func close() {
+        let text = prose.joined(separator: "\n").trimmingCharacters(in: .newlines)
+        if !text.isEmpty { blocks.append(.text(text)) }
+        prose = []
+    }
+    func isRow(_ line: Substring) -> Bool { line.trimmingCharacters(in: .whitespaces).hasPrefix("|") }
+    func cells(_ line: Substring) -> [String] {
+        var line = line.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\\|", with: "\u{0}").dropFirst()
+        if line.hasSuffix("|") { line = line.dropLast() }
+        return line.split(separator: "|", omittingEmptySubsequences: false).map {
+            $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\u{0}", with: "|")
+        }
+    }
+    while index < lines.count {
+        // A header, then the line of dashes under it.
+        if isRow(lines[index]), index + 1 < lines.count, isRow(lines[index + 1]),
+           lines[index + 1].allSatisfy({ "|-: \t".contains($0) }), lines[index + 1].contains("-") {
+            close()
+            var rows = [cells(lines[index])]
+            index += 2
+            while index < lines.count, isRow(lines[index]) {
+                let row = cells(lines[index])
+                rows.append((0..<rows[0].count).map { $0 < row.count ? row[$0] : "" })
+                index += 1
+            }
+            blocks.append(.table(rows))
+        } else {
+            prose.append(lines[index])
+            index += 1
         }
     }
     close()
