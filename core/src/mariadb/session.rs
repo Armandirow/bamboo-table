@@ -7,21 +7,11 @@ use tokio::sync::Mutex;
 use tokio::time::timeout;
 
 use crate::CoreError;
-use crate::tunnel::{Tunnel, open_tunnel};
+use crate::tunnel::{Tunnel, TunnelConfig, open_tunnel};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// For the core's own queries; the user's can be cancelled instead.
 pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
-
-#[derive(Clone, uniffi::Record)]
-pub struct TunnelConfig {
-    /// May be a `~/.ssh/config` alias.
-    pub host: String,
-    pub user: Option<String>,
-    pub port: Option<u16>,
-    /// An ssh config file to use instead of the user's.
-    pub config_file: Option<String>,
-}
 
 #[derive(Clone, uniffi::Record)]
 pub struct MariaConfig {

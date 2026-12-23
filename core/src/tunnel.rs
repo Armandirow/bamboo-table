@@ -11,7 +11,6 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
 use crate::CoreError;
-use crate::mariadb::TunnelConfig;
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -24,6 +23,16 @@ const SUPERVISOR: &str = r#"exec 3<&0
 wait $ssh; status=$?
 kill $watcher 2>/dev/null
 exit $status"#;
+
+#[derive(Clone, uniffi::Record)]
+pub struct TunnelConfig {
+    /// May be a `~/.ssh/config` alias.
+    pub host: String,
+    pub user: Option<String>,
+    pub port: Option<u16>,
+    /// An ssh config file to use instead of the user's.
+    pub config_file: Option<String>,
+}
 
 type Key = (String, Option<String>, Option<u16>, Option<String>, String, u16);
 
