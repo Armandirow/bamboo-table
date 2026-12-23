@@ -24,7 +24,7 @@ const DOCUMENTS: usize = 10 * 1_048_576;
 const DOCUMENT: usize = 1_048_576;
 /// Hits on a page.
 const PAGE: u64 = 50;
-const COLUMNS: usize = 40;
+const COLUMNS: usize = 500;
 /// Characters of one cell.
 const CELL: usize = 4000;
 
@@ -253,19 +253,11 @@ impl ElasticSession {
         }
         let method = Method::from_bytes(method.to_ascii_uppercase().as_bytes()).map_err(|e| database(e.to_string()))?;
         let body = (!body.trim().is_empty()).then_some(body);
-        // Indented by the server, so that an answer cut short is still readable.
-        let path = if query.split('&').any(|p| p.split('=').next() == Some("pretty")) {
-            path.to_string()
-        } else {
-            format!("{route}?{query}{}pretty", if query.is_empty() { "" } else { "&" })
-        };
         let start = Instant::now();
-        let (status, bytes, mut cut) = self.send(method, &path, body, ANSWER).await?;
+        let (status, bytes, mut cut) = self.send(method, path, body, ANSWER).await?;
         let text = String::from_utf8_lossy(&bytes);
-        let mut body = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|v| serde_json::to_string_pretty(&v).ok())
-            .unwrap_or_else(|| text.into_owned());
+        // The server's own `pretty` rounds long decimals, and an answer cut short does not parse.
+        let mut body = if text.starts_with(['{', '[']) { indent(&text) } else { text.into_owned() };
         // Indenting can make it much longer.
         if body.len() > ANSWER {
             let mut end = ANSWER;
@@ -396,6 +388,56 @@ fn collect(properties: &Value, under: &str, found: &mut std::collections::BTreeM
     }
 }
 
+/// JSON laid out on lines, its values untouched. It need not be complete.
+fn indent(json: &str) -> String {
+    let mut out = String::with_capacity(json.len() * 2);
+    let (mut depth, mut quoted, mut escaped) = (0usize, false, false);
+    // Set after a bracket opens, so that an empty one stays on its line.
+    let mut opened = false;
+    let line = |out: &mut String, depth: usize| {
+        out.push('\n');
+        out.extend(std::iter::repeat_n("  ", depth));
+    };
+    for c in json.chars() {
+        if quoted {
+            out.push(c);
+            quoted = escaped || c != '"';
+            escaped = !escaped && c == '\\';
+            continue;
+        }
+        if c.is_ascii_whitespace() {
+            continue;
+        }
+        if std::mem::take(&mut opened) && !matches!(c, '}' | ']') {
+            line(&mut out, depth);
+        }
+        match c {
+            '{' | '[' => {
+                depth += 1;
+                opened = true;
+                out.push(c);
+            }
+            '}' | ']' => {
+                depth = depth.saturating_sub(1);
+                if !out.ends_with(['{', '[']) {
+                    line(&mut out, depth);
+                }
+                out.push(c);
+            }
+            ',' => {
+                out.push(c);
+                line(&mut out, depth);
+            }
+            ':' => out.push_str(": "),
+            _ => {
+                quoted = c == '"';
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
 fn cell(value: &Value) -> String {
     let text = match value {
         Value::String(text) => text.clone(),
@@ -439,4 +481,18 @@ fn failure(error: reqwest::Error) -> CoreError {
 
 fn database(message: String) -> CoreError {
     CoreError::Database { message }
+}
+
+#[cfg(test)]
+mod indent_tests {
+    use super::indent;
+
+    #[test]
+    fn lays_out_without_touching_values() {
+        let compact = r#"{"a":[],"b":{},"c":[0.10000000000000000001,"x,{\\\"]"],"d":null}"#;
+        let expected = "{\n  \"a\": [],\n  \"b\": {},\n  \"c\": [\n    0.10000000000000000001,\n    \"x,{\\\\\\\"]\"\n  ],\n  \"d\": null\n}";
+        assert_eq!(indent(compact), expected);
+        assert_eq!(indent(expected), expected);
+        assert_eq!(indent(r#"{"a":["unfin"#), "{\n  \"a\": [\n    \"unfin");
+    }
 }

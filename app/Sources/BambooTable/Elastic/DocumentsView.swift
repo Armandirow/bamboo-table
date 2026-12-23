@@ -18,6 +18,13 @@ struct DocumentsView: View {
             if let grid = session.grid {
                 DataGrid(result: grid, page: session.page, theme: theme, notify: { copyNote = $0 },
                          onSelect: { session.selectedRow = $0 }, selected: session.selectedRow)
+                    .overlay {
+                        if session.isSearching {
+                            ProgressView("Searching…")
+                                .padding(12)
+                                .background(Color(theme.field), in: .rect(cornerRadius: 8))
+                        }
+                    }
                 pager
                 if let hit = session.selectedHit {
                     BambooRule()

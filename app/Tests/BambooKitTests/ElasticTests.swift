@@ -183,7 +183,7 @@ private func calls(_ fake: FakeElastic) -> [String] { fake.calls.withLock { $0 }
     await session.show(page: 1)
     #expect(calls(fake).last == "search orders [a] 50")
     await session.refresh()
-    #expect(calls(fake).last == "search orders [a] 50")
+    #expect(calls(fake).last { $0.hasPrefix("search") } == "search orders [a] 50")
 }
 
 @Test @MainActor func elasticKeepsTheChosenDocumentOnRefresh() async {
@@ -196,4 +196,18 @@ private func calls(_ fake: FakeElastic) -> [String] { fake.calls.withLock { $0 }
     fake.hits.withLock { $0 = [two, one] }
     await session.refresh()
     #expect(session.selectedRow == 0 && session.selectedHit?.id == "2")
+}
+
+@Test @MainActor func elasticRefreshReloadsTheMapping() async {
+    let fake = FakeElastic()
+    let session = await connected(fake)
+    await session.select(index: "orders")
+    await session.refresh()
+    #expect(calls(fake).filter { $0 == "fields orders" }.count == 2)
+}
+
+@Test func aRequestPastedFromWindowsIsRead() {
+    let request = parseRequest("GET orders/_search\r\n{\r\n \"size\": 1\r\n}\r\n")
+    #expect(request?.path == "orders/_search")
+    #expect(request?.body == "{\n \"size\": 1\n}")
 }

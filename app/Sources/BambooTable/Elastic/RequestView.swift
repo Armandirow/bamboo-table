@@ -61,10 +61,14 @@ struct PlainEditor: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: PlainEditor
+        /// What the view was last given or typed, to leave a long text alone.
+        var text: String?
+        var color: NSColor?
         init(_ parent: PlainEditor) { self.parent = parent }
 
         func textDidChange(_ notification: Notification) {
             guard let view = notification.object as? NSTextView else { return }
+            text = view.string
             parent.text = view.string
         }
     }
@@ -91,10 +95,20 @@ struct PlainEditor: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        context.coordinator.parent = self
-        let view = scroll.documentView as! NSTextView
-        if view.string != text { view.string = text }
-        view.textColor = color
-        view.insertionPointColor = color
+        show(in: scroll.documentView as! NSTextView, context.coordinator)
+    }
+
+    func show(in view: NSTextView, _ coordinator: Coordinator) {
+        coordinator.parent = self
+        let changed = coordinator.text != text
+        if changed {
+            coordinator.text = text
+            if view.string != text { view.string = text }
+        }
+        if changed || coordinator.color != color {
+            coordinator.color = color
+            view.textColor = color
+            view.insertionPointColor = color
+        }
     }
 }

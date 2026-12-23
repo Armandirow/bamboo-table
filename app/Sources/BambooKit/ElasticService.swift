@@ -45,7 +45,9 @@ public func elasticConfig(_ connection: Connection, password: String?) -> Elasti
 /// A typed request: `GET index/_search` on the first line, the body under it.
 /// Blank lines and lines starting with `#` before it are skipped.
 public func parseRequest(_ text: String) -> (method: String, path: String, body: String)? {
-    var lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+    // A Windows line ending is one character to Swift, and would not split.
+    var lines = text.replacingOccurrences(of: "\r\n", with: "\n")
+        .split(separator: "\n", omittingEmptySubsequences: false)
         .drop { line in
             let line = line.trimmingCharacters(in: .whitespaces)
             return line.isEmpty || line.hasPrefix("#") || line.hasPrefix("//")

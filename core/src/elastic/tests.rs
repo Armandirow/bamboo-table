@@ -241,3 +241,32 @@ async fn tls_through_the_tunnel_keeps_the_server_name() {
     let CoreError::Unreachable { message } = failed else { panic!("{failed:?}") };
     assert!(!message.contains("lookup"), "{message}");
 }
+
+#[tokio::test]
+#[ignore]
+async fn very_long_numbers_are_not_rounded() {
+    let (index, session) = seeded("numbers").await;
+    let doc = r#"{"big":123456789012345678901234567890,"fine":0.1234567890123456789012345}"#;
+    let mapping = r#"{"properties":{"big":{"type":"double"},"fine":{"type":"double"}}}"#;
+    admin("PUT", &format!("{index}/_mapping"), mapping).await;
+    admin("PUT", &format!("{index}/_doc/9?refresh=true"), doc).await;
+    let answer = session.request("GET".into(), format!("{index}/_doc/9"), String::new()).await.unwrap();
+    let found = session.search(index.clone(), "_id:9".into(), 0).await.unwrap();
+    for number in ["123456789012345678901234567890", "0.1234567890123456789012345"] {
+        assert!(answer.body.contains(number), "{}", answer.body);
+        assert!(found.hits[0].source.contains(number), "{}", found.hits[0].source);
+        assert!(found.hits[0].cells.iter().flatten().any(|c| c == number), "{:?}", found.hits[0].cells);
+    }
+    admin("DELETE", &index, "").await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn every_field_of_a_wide_document_gets_a_column() {
+    let (index, session) = seeded("wide").await;
+    let fields: Vec<String> = (0..60).map(|i| format!("\"f{i}\":{i}")).collect();
+    admin("PUT", &format!("{index}/_doc/9?refresh=true"), &format!("{{{}}}", fields.join(","))).await;
+    let found = session.search(index.clone(), "_id:9".into(), 0).await.unwrap();
+    assert_eq!(found.columns.len(), 60);
+    admin("DELETE", &index, "").await;
+}

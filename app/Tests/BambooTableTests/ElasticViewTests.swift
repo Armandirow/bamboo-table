@@ -2,6 +2,7 @@ import AppKit
 import BambooCore
 import BambooKit
 import SwiftUI
+import Synchronization
 import Testing
 @testable import BambooTable
 
@@ -64,4 +65,61 @@ private struct StubElastic: ElasticService {
     grid.selected = nil
     coordinator.update(to: grid)
     #expect(table.selectedRow == -1 && told.isEmpty)
+}
+
+/// Typing redraws the request view; a long answer beside the editor must be left alone.
+@Test @MainActor func anUnchangedTextIsNotLaidOutAgain() {
+    let editor = PlainEditor(text: .constant("answer"), color: .white, editable: false)
+    let coordinator = editor.makeCoordinator()
+    let view = NSTextView()
+    editor.show(in: view, coordinator)
+    #expect(view.string == "answer" && view.textColor == .white)
+    var edits = 0
+    let watching = NotificationCenter.default.addObserver(
+        forName: NSTextStorage.didProcessEditingNotification, object: view.textStorage, queue: nil) { _ in
+        MainActor.assumeIsolated { edits += 1 }
+    }
+    defer { NotificationCenter.default.removeObserver(watching) }
+    editor.show(in: view, coordinator)
+    #expect(edits == 0)
+    PlainEditor(text: .constant("other"), color: .white).show(in: view, coordinator)
+    #expect(view.string == "other" && view.textColor == .white && edits > 0)
+}
+
+private final class SlowSecondSearch: ElasticService {
+    let asked = Mutex(0)
+    let stub = StubElastic()
+    func health() async throws -> String { "green" }
+    func indices() async throws -> [EsIndex] { try await stub.indices() }
+    func fields(index: String) async throws -> [EsField] { [] }
+    func search(index: String, query: String, from: Int) async throws -> EsSearch {
+        if asked.withLock({ $0 += 1; return $0 }) > 1 { try await Task.sleep(for: .seconds(60)) }
+        return try await stub.search(index: index, query: query, from: from)
+    }
+    func request(method: String, path: String, body: String) async throws -> EsResponse {
+        try await stub.request(method: method, path: path, body: body)
+    }
+    func close() async {}
+}
+
+/// Old rows stay while a new search runs, and it says so.
+@Test @MainActor func searchingAgainShowsThatItIsSearching() async throws {
+    let config = elasticConfig(Connection(groupID: UUID(), name: "s", engine: .elasticsearch, host: "h", port: 9200),
+                               password: nil)
+    let slow = SlowSecondSearch()
+    let session = ElasticTabSession(config: config) { _ in slow }
+    await session.connect()
+    await session.select(index: "orders")
+    let host = NSHostingView(rootView: DocumentsView(session: session))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled],
+                          backing: .buffered, defer: false)
+    window.contentView = host
+    settle()
+    #expect(try !drawnText(in: host).joined().contains("Searching"))
+    let again = Task { await session.search() }
+    while !session.isSearching { await Task.yield() }
+    settle()
+    let text = try drawnText(in: host).joined(separator: "\n")
+    again.cancel()
+    #expect(text.contains("Searching") && text.contains("shipped"), "\(text)")
 }

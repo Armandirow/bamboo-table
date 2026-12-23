@@ -159,7 +159,13 @@ public final class ElasticTabSession: LiveSession {
         submitted = query
         await load(page: 0)
         guard asked == fieldsAsked else { return }
-        let found = await attempt(stale: { asked != fieldsAsked }) { try await $0.fields(index: name) }
+        await loadFields()
+    }
+
+    private func loadFields() async {
+        guard let index else { return }
+        let asked = fieldsAsked
+        let found = await attempt(stale: { asked != fieldsAsked }) { try await $0.fields(index: index) }
         if let found, asked == fieldsAsked { fields = found }
     }
 
@@ -212,5 +218,6 @@ public final class ElasticTabSession: LiveSession {
         errorMessage = nil
         await loadIndices()
         await load(page: page)
+        await loadFields()
     }
 }
