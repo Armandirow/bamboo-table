@@ -47,3 +47,21 @@ private struct StubElastic: ElasticService {
     text = try drawnText(in: host).joined(separator: "\n")
     #expect(text.contains("answer from server") && text.contains("Only requests that read"), "\(text)")
 }
+
+/// The highlighted row is the one whose document is shown.
+@Test @MainActor func theGridSelectsWhatItIsTold() throws {
+    let result = QueryResult(columns: [ResultColumn(name: "a", typeName: "", source: nil)],
+                             rows: [[.null], [.null]], capped: false, affectedRows: 0, elapsedMs: 0,
+                             target: .readOnly(reason: ""))
+    var told: [Int?] = []
+    var grid = DataGrid(result: result, onSelect: { told.append($0) })
+    grid.selected = 1
+    let coordinator = GridCoordinator(grid)
+    let scroll = DataGrid.makeScrollView(coordinator)
+    coordinator.update(to: grid)
+    let table = try #require(scroll.documentView as? NSTableView)
+    #expect(table.selectedRow == 1)
+    grid.selected = nil
+    coordinator.update(to: grid)
+    #expect(table.selectedRow == -1 && told.isEmpty)
+}

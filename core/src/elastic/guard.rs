@@ -6,7 +6,7 @@ pub fn allowed(method: &str, path: &str) -> bool {
     let get = method == "GET" || method == "HEAD";
     let post = method == "POST";
     // Nothing that a URL parser could turn into another path.
-    if !(get || post) || path.chars().any(|c| c.is_whitespace() || c.is_control() || "%#?\\".contains(c)) {
+    if !(get || post) || path.contains("//") || path.chars().any(|c| c.is_whitespace() || c.is_control() || "%#?\\".contains(c)) {
         return false;
     }
     let mut parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
@@ -39,4 +39,24 @@ pub fn allowed(method: &str, path: &str) -> bool {
         ["_cluster", "health" | "state" | "stats" | "settings" | "pending_tasks", ..] => get,
         _ => false,
     }
+}
+
+/// Parameters that only shape a read. `scroll` keeps state on the server and `refresh` makes it work,
+/// so what is not named here is not sent.
+const PARAMETERS: &str = "_source _source_excludes _source_includes actions active_only allow_no_indices \
+    allow_partial_search_results analyze_wildcard analyzer bytes default_operator detailed df docvalue_fields \
+    expand_wildcards explain fields filter_path flat_settings format from group_by h health help human \
+    ignore_unavailable include_defaults include_segment_file_sizes include_type_name include_unmapped \
+    include_yes_decisions lenient level local master_timeout nodes parent_task_id preference pretty profile q \
+    realtime request_cache rest_total_hits_as_int routing s search_type seq_no_primary_term size sort \
+    stored_fields terminate_after time timeout track_scores track_total_hits ts typed_keys v version";
+
+/// `query` is what follows the `?`.
+pub fn allowed_query(query: &str) -> bool {
+    // Elasticsearch also splits on `;`, and `#` would cut off what was checked.
+    !query.contains([';', '#'])
+        && query.split('&').filter(|p| !p.is_empty()).all(|parameter| {
+            let name = parameter.split('=').next().unwrap_or_default();
+            PARAMETERS.split_whitespace().any(|known| known == name)
+        })
 }

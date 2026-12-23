@@ -1,4 +1,5 @@
 mod guard;
+mod relay;
 mod session;
 #[cfg(test)]
 mod tests;

@@ -151,3 +151,49 @@ private func calls(_ fake: FakeElastic) -> [String] { fake.calls.withLock { $0 }
     await model.sessionsClosed()
     #expect(fake.closes.withLock { $0 } == 2)
 }
+
+@Test @MainActor func elasticIgnoresTheErrorOfASupersededSearch() async {
+    let fake = FakeElastic()
+    let session = await connected(fake)
+    let (stream, open) = AsyncStream.makeStream(of: Void.self)
+    let (arrived, arrive) = AsyncStream.makeStream(of: Void.self)
+    fake.hook.withLock {
+        $0 = { call in
+            guard call.hasPrefix("search logs") else { return }
+            arrive.yield()
+            for await _ in stream { break }
+            throw CoreError.Timeout
+        }
+    }
+    let slow = Task { await session.select(index: "logs") }
+    for await _ in arrived { break }
+    await session.select(index: "orders")
+    open.yield()
+    await slow.value
+    #expect(session.errorMessage == nil && session.state == .ready && session.result != nil)
+}
+
+@Test @MainActor func elasticPagesThroughTheQueryThatWasRun() async {
+    let fake = FakeElastic()
+    let session = await connected(fake)
+    await session.select(index: "orders")
+    session.query = "a"
+    await session.search()
+    session.query = "half typed ("
+    await session.show(page: 1)
+    #expect(calls(fake).last == "search orders [a] 50")
+    await session.refresh()
+    #expect(calls(fake).last == "search orders [a] 50")
+}
+
+@Test @MainActor func elasticKeepsTheChosenDocumentOnRefresh() async {
+    let fake = FakeElastic()
+    let (one, two) = (EsHit(id: "1", cells: [], source: "{}"), EsHit(id: "2", cells: [], source: "{}"))
+    fake.hits.withLock { $0 = [one, two] }
+    let session = await connected(fake)
+    await session.select(index: "orders")
+    session.selectedRow = 1
+    fake.hits.withLock { $0 = [two, one] }
+    await session.refresh()
+    #expect(session.selectedRow == 0 && session.selectedHit?.id == "2")
+}

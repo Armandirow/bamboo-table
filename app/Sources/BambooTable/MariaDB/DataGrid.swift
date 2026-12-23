@@ -25,6 +25,8 @@ struct DataGrid: NSViewRepresentable {
     var notify: (@MainActor (String) -> Void)?
     /// Told the selected row, or nil.
     var onSelect: (@MainActor (Int?) -> Void)?
+    /// The row to highlight, for a grid that reports its selection.
+    var selected: Int?
 
     var rows: [EditRow] {
         let existing = result.rows.map(EditRow.existing)
@@ -119,6 +121,7 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private var rows: [EditRow]
     private var session: Session?
     private var needsReload = false
+    private var selecting = false
     private static let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
 
     init(_ grid: DataGrid) {
@@ -127,7 +130,21 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     func update(to new: DataGrid) {
+        redraw(to: new)
+        guard let table, new.onSelect != nil, table.selectedRow != new.selected ?? -1 else { return }
+        selecting = true
+        defer { selecting = false }
+        if let row = new.selected {
+            table.selectRowIndexes([row], byExtendingSelection: false)
+        } else {
+            table.deselectAll(nil)
+        }
+    }
+
+    private func redraw(to new: DataGrid) {
         guard let table else { return }
+        selecting = true
+        defer { selecting = false }
         let old = grid
         grid = new
         let names = new.result.columns.map(\.name)
@@ -273,7 +290,7 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
-        guard let table else { return }
+        guard let table, !selecting else { return }
         grid.onSelect?(table.selectedRow >= 0 ? table.selectedRow : nil)
     }
 

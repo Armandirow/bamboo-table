@@ -1,13 +1,14 @@
 //! Reading an Elasticsearch server over HTTP.
 
-use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
-use reqwest::{Client, Method, redirect};
+use reqwest::{Client, Method, Proxy, redirect};
 use serde_json::{Value, json};
 
+use super::guard::allowed_query;
+use super::relay::{Relay, relay};
 use super::allowed;
 use crate::CoreError;
 use crate::tunnel::{Tunnel, TunnelConfig, open_tunnel};
@@ -18,6 +19,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const ANSWER: usize = 5 * 1_048_576;
 /// Bytes read of the app's own lists, which must be whole to be understood.
 const LIST: usize = 20 * 1_048_576;
+/// Bytes of documents loaded one by one when a page of them is too large, and of one of them.
+const DOCUMENTS: usize = 10 * 1_048_576;
+const DOCUMENT: usize = 1_048_576;
 /// Hits on a page.
 const PAGE: u64 = 50;
 const COLUMNS: usize = 40;
@@ -82,6 +86,7 @@ pub struct ElasticSession {
     base: String,
     version: String,
     _tunnel: Option<Arc<Tunnel>>,
+    _relay: Option<Relay>,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -100,13 +105,18 @@ impl ElasticSession {
             .redirect(redirect::Policy::none())
             .no_proxy();
         // IPv6 addresses go in brackets in a URL.
-        let shown = if name.contains(':') { format!("[{name}]") } else { name.clone() };
+        let shown = if name.contains(':') { format!("[{name}]") } else { name };
+        let mut through = None;
         let (host, port) = match &tunnel {
             None => (shown, config.port),
-            // Keeping the server's name lets TLS check it through the tunnel.
-            Some(t) if config.tls && name.parse::<IpAddr>().is_err() => {
-                builder = builder.resolve(&name, SocketAddr::from(([127, 0, 0, 1], 0)));
-                (shown, t.local_port())
+            // TLS must check the server's own name or address, not the tunnel's end.
+            Some(t) if config.tls => {
+                let relay = relay(t.local_port()).await.map_err(|e| database(e.to_string()))?;
+                let proxy = Proxy::https(format!("http://127.0.0.1:{}", relay.port))
+                    .map_err(|e| database(e.to_string()))?;
+                builder = builder.proxy(proxy);
+                through = Some(relay);
+                (shown, config.port)
             }
             Some(t) => ("127.0.0.1".to_string(), t.local_port()),
         };
@@ -122,10 +132,19 @@ impl ElasticSession {
         }
         let client = builder.build().map_err(|e| database(e.to_string()))?;
         let scheme = if config.tls { "https" } else { "http" };
-        let mut session =
-            Self { client, base: format!("{scheme}://{host}:{port}"), version: String::new(), _tunnel: tunnel };
-        let root = session.json(Method::GET, "", None).await?;
-        session.version = root["version"]["number"].as_str().unwrap_or("unknown").to_string();
+        let mut session = Self {
+            client,
+            base: format!("{scheme}://{host}:{port}"),
+            version: "unknown".into(),
+            _tunnel: tunnel,
+            _relay: through,
+        };
+        let (status, bytes, _) = session.send(Method::GET, "", None, LIST).await?;
+        // An account may read indices without being allowed to ask about the server.
+        if status != 403 {
+            let root = understood(status, &bytes)?;
+            session.version = root["version"]["number"].as_str().unwrap_or("unknown").to_string();
+        }
         Ok(Arc::new(session))
     }
 
@@ -180,7 +199,10 @@ impl ElasticSession {
         };
         let body = json!({ "from": from, "size": PAGE, "timeout": "20s", "query": query });
         let path = format!("{}/_search", segment(&index)?);
-        let answer = self.json(Method::POST, &path, Some(body.to_string())).await?;
+        let answer = match self.read(Method::POST, &path, Some(body.to_string()), LIST).await? {
+            Some((answer, _)) => answer,
+            None => self.one_by_one(&path, body).await?,
+        };
 
         let found = answer["hits"]["hits"].as_array().cloned().unwrap_or_default();
         let mut columns: Vec<String> = Vec::new();
@@ -193,8 +215,21 @@ impl ElasticSession {
             .iter()
             .map(|hit| EsHit {
                 id: hit["_id"].as_str().unwrap_or_default().to_string(),
-                cells: columns.iter().map(|c| hit["_source"].get(c).map(cell)).collect(),
-                source: serde_json::to_string_pretty(&hit["_source"]).unwrap_or_default(),
+                cells: columns
+                    .iter()
+                    .map(|c| match hit.get("_source") {
+                        Some(source) => source.get(c).map(cell),
+                        None => Some("(not loaded)".into()),
+                    })
+                    .collect(),
+                source: match hit.get("_source") {
+                    Some(source) => serde_json::to_string_pretty(source).unwrap_or_default(),
+                    None => format!(
+                        "Not loaded: the page is too large. To see it, send GET {}/_source/{}",
+                        hit["_index"].as_str().unwrap_or_default(),
+                        hit["_id"].as_str().unwrap_or_default()
+                    ),
+                },
             })
             .collect();
         Ok(EsSearch {
@@ -211,23 +246,35 @@ impl ElasticSession {
         let path = path.trim().trim_start_matches('/');
         let (route, query) = path.split_once('?').unwrap_or((path, ""));
         // Scrolling keeps state on the server.
-        let scrolls = query.split('&').any(|p| p.split('=').next() == Some("scroll") || p.contains('%'));
-        if !allowed(&method, route) || scrolls {
+        if !allowed(&method, route) || !allowed_query(query) {
             return Err(CoreError::InvalidInput {
                 message: "BambooTable only sends requests that read, and this one is not on its list".into(),
             });
         }
         let method = Method::from_bytes(method.to_ascii_uppercase().as_bytes()).map_err(|e| database(e.to_string()))?;
         let body = (!body.trim().is_empty()).then_some(body);
+        // Indented by the server, so that an answer cut short is still readable.
+        let path = if query.split('&').any(|p| p.split('=').next() == Some("pretty")) {
+            path.to_string()
+        } else {
+            format!("{route}?{query}{}pretty", if query.is_empty() { "" } else { "&" })
+        };
         let start = Instant::now();
-        let (status, bytes, cut) = self.send(method, path, body, ANSWER).await?;
+        let (status, bytes, mut cut) = self.send(method, &path, body, ANSWER).await?;
         let text = String::from_utf8_lossy(&bytes);
-        let body = serde_json::from_str::<Value>(&text)
+        let mut body = serde_json::from_str::<Value>(&text)
             .ok()
             .and_then(|v| serde_json::to_string_pretty(&v).ok())
-            // Indenting can make it much longer.
-            .filter(|pretty| pretty.len() <= ANSWER)
             .unwrap_or_else(|| text.into_owned());
+        // Indenting can make it much longer.
+        if body.len() > ANSWER {
+            let mut end = ANSWER;
+            while !body.is_char_boundary(end) {
+                end -= 1;
+            }
+            body.truncate(end);
+            cut = true;
+        }
         Ok(EsResponse { status, body, cut, took_ms: start.elapsed().as_millis() as u64 })
     }
 }
@@ -261,24 +308,63 @@ impl ElasticSession {
 
     /// The app's own requests: anything but success is an error.
     async fn json(&self, method: Method, path: &str, body: Option<String>) -> Result<Value, CoreError> {
+        let answer = self.read(method, path, body, LIST).await?;
+        answer.map(|(value, _)| value).ok_or_else(|| database("The answer is too large".into()))
+    }
+
+    /// The same with the answer's size, or None when it is longer than `limit`.
+    async fn read(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<String>,
+        limit: usize,
+    ) -> Result<Option<(Value, usize)>, CoreError> {
         let route = path.split('?').next().unwrap_or_default();
         if !allowed(method.as_str(), route) {
             return Err(CoreError::InvalidInput { message: format!("{method} {route} is not a read request") });
         }
-        let (status, bytes, cut) = self.send(method, path, body, LIST).await?;
+        let (status, bytes, cut) = self.send(method, path, body, limit).await?;
         if cut {
-            return Err(database("The answer is too large".into()));
+            return Ok(None);
         }
-        let value: Option<Value> = serde_json::from_slice(&bytes).ok();
-        if (200..300).contains(&status) {
-            return value.ok_or_else(|| database("The server did not answer like Elasticsearch".into()));
-        }
-        let message = value.as_ref().and_then(reason).unwrap_or_else(|| format!("The server answered {status}"));
-        Err(match status {
-            401 => CoreError::Auth { message },
-            _ => database(message),
-        })
+        Ok(Some((understood(status, &bytes)?, bytes.len())))
     }
+
+    /// A page too large to take at once: the ids first, then each document while there is room.
+    async fn one_by_one(&self, path: &str, mut search: Value) -> Result<Value, CoreError> {
+        search["_source"] = json!(false);
+        let mut answer = self.json(Method::POST, path, Some(search.to_string())).await?;
+        let mut room = DOCUMENTS;
+        for hit in answer["hits"]["hits"].as_array_mut().into_iter().flatten() {
+            let (Some(index), Some(id)) = (hit["_index"].as_str(), hit["_id"].as_str()) else { continue };
+            if room == 0 {
+                break;
+            }
+            let path = format!("{}/_search", segment(index)?);
+            let one = json!({ "size": 1, "query": { "ids": { "values": [id] } } });
+            let limit = room.min(DOCUMENT);
+            if let Some((mut one, size)) = self.read(Method::POST, &path, Some(one.to_string()), limit).await? {
+                room = room.saturating_sub(size);
+                if let Some(source) = one["hits"]["hits"][0].get_mut("_source") {
+                    hit["_source"] = source.take();
+                }
+            }
+        }
+        Ok(answer)
+    }
+}
+
+fn understood(status: u16, bytes: &[u8]) -> Result<Value, CoreError> {
+    let value: Option<Value> = serde_json::from_slice(bytes).ok();
+    if (200..300).contains(&status) {
+        return value.ok_or_else(|| database("The server did not answer like Elasticsearch".into()));
+    }
+    let message = value.as_ref().and_then(reason).unwrap_or_else(|| format!("The server answered {status}"));
+    Err(match status {
+        401 => CoreError::Auth { message },
+        _ => database(message),
+    })
 }
 
 /// What the server says went wrong, most precise first.

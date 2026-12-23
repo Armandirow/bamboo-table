@@ -8,7 +8,7 @@ Look into Elasticsearch without knowing its API: which indices exist, what is in
 
 ## Decisions
 
-- **Read only.** The core sends only requests on a fixed list of read endpoints; anything else is refused before it leaves the Mac. No scroll or point-in-time, which create state on the server.
+- **Read only.** The core sends only requests on a fixed list of read endpoints; anything else is refused before it leaves the Mac. Query parameters are on a list too: no scroll or point-in-time, which create state on the server, and no refresh.
 - **Left:** cluster health, indices with health, document count and size, a name filter, system indices hidden.
 - **Documents:** a search box taking Lucene query syntax (`status:failed AND city:lyon`), 50 hits a page up to 10 000, shown in the same grid as MariaDB (so copy for chat works), the whole document on click.
 - **Mapping:** field names and types.

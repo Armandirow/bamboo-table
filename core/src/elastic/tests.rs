@@ -68,7 +68,7 @@ fn only_reads_are_on_the_list() {
         ("POST", "orders/_pit"), ("POST", "_search/scroll"), ("GET", "_search/scroll"), ("POST", "_async_search"),
         ("POST", "_nodes/reload_secure_settings"), ("POST", "_tasks/x/_cancel"), ("GET", "../_bulk"),
         ("GET", "orders/../_refresh"), ("GET", "orders/%2e%2e"), ("GET", "orders/_search#x"),
-        ("GET", "a b/_search"), ("GET", "orders\\_refresh"), ("TRACE", ""),
+        ("GET", "a b/_search"), ("POST", "orders//_analyze"), ("POST", "orders//_field_caps"), ("GET", "orders\\_refresh"), ("TRACE", ""),
     ];
     for (method, path) in writes {
         assert!(!allowed(method, path), "{method} {path}");
@@ -176,4 +176,68 @@ async fn connects_through_the_tunnel() {
     let tunnel = TunnelConfig { host: "testssh".into(), user: None, port: None, config_file: Some(copy) };
     let config = ElasticConfig { host: "bambootable-test-es".into(), port: 9200, tunnel: Some(tunnel), ..reader() };
     ElasticSession::connect(config).await.unwrap().health().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore]
+async fn query_parameters_cannot_change_the_server() {
+    let (index, session) = seeded("params").await;
+    for query in ["size=1;scroll=1m", "scroll=1m", "size=1&refresh=true&realtime=false", "%73croll=1m", "source={}"] {
+        let answer = session.request("GET".into(), format!("{index}/_search?{query}"), String::new()).await;
+        assert!(matches!(answer, Err(CoreError::InvalidInput { .. })), "{query}");
+    }
+    let encoded = format!("{index}/_search?q=status%3Apaid&size=1&filter_path=hits.total");
+    assert_eq!(session.request("GET".into(), encoded, String::new()).await.unwrap().status, 200);
+    admin("DELETE", &index, "").await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_page_of_large_documents_still_shows() {
+    let (index, session) = seeded("large").await;
+    let note = "x".repeat(450 * 1024);
+    let lines: String = (10..57).map(|i| format!("{{\"index\":{{\"_id\":\"{i}\"}}}}\n{{\"note\":\"{note}\"}}\n")).collect();
+    admin("POST", &format!("{index}/_bulk?refresh=true"), &lines).await;
+    let page = session.search(index.clone(), String::new(), 0).await.unwrap();
+    assert_eq!((page.total, page.hits.len()), (50, 50));
+    assert!(page.hits.iter().any(|h| h.source.contains("xxxx")));
+    assert!(page.hits.iter().any(|h| h.source.contains("too large")));
+    assert!(page.hits.iter().map(|h| h.source.len()).sum::<usize>() < 12 * 1_048_576);
+    admin("DELETE", &index, "").await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_long_indented_answer_stays_indented() {
+    let (index, session) = seeded("indent").await;
+    let many = format!("{{\"n\":[{}]}}", vec!["1"; 700_000].join(","));
+    admin("PUT", &format!("{index}/_doc/9?refresh=true"), &many).await;
+    let answer = session.request("GET".into(), format!("{index}/_doc/9"), String::new()).await.unwrap();
+    assert!(answer.cut && answer.body.len() <= 5 * 1_048_576);
+    assert!(answer.body.lines().count() > 1000);
+    admin("DELETE", &index, "").await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn an_account_without_cluster_rights_connects() {
+    admin("PUT", "_security/role/t_indices_only", r#"{"indices":[{"names":["*"],"privileges":["read"]}]}"#).await;
+    admin("PUT", "_security/user/t_narrow", r#"{"password":"narrow-pw","roles":["t_indices_only"]}"#).await;
+    let config = ElasticConfig { user: Some("t_narrow".into()), password: Some("narrow-pw".into()), ..reader() };
+    assert_eq!(ElasticSession::connect(config).await.unwrap().version(), "unknown");
+}
+
+/// The server is plain HTTP, so TLS must fail: but in the handshake, not by looking the name up here.
+#[tokio::test]
+#[ignore]
+async fn tls_through_the_tunnel_keeps_the_server_name() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/target/test-ssh");
+    let copy = format!("{dir}/config-estls-{}", std::process::id());
+    std::fs::copy(format!("{dir}/config"), &copy).expect("scripts/test-db.sh up");
+    let tunnel = TunnelConfig { host: "testssh".into(), user: None, port: None, config_file: Some(copy) };
+    let config =
+        ElasticConfig { host: "bambootable-test-es".into(), port: 9200, tls: true, tunnel: Some(tunnel), ..reader() };
+    let failed = ElasticSession::connect(config).await.err().unwrap();
+    let CoreError::Unreachable { message } = failed else { panic!("{failed:?}") };
+    assert!(!message.contains("lookup"), "{message}");
 }

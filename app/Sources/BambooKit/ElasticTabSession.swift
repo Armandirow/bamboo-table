@@ -45,6 +45,9 @@ public final class ElasticTabSession: LiveSession {
     @ObservationIgnored private var searchAsked = 0
     @ObservationIgnored private var fieldsAsked = 0
     @ObservationIgnored private var requestAsked = 0
+    @ObservationIgnored private var link = 0
+    /// The query as it was run; the field may since have been typed in.
+    @ObservationIgnored private var submitted = ""
 
     public init(config: ElasticConfig, connector: @escaping ElasticConnector) {
         self.config = config
@@ -116,16 +119,20 @@ public final class ElasticTabSession: LiveSession {
     private func dropService() async {
         guard let service else { return }
         self.service = nil
+        link += 1
         await service.close()
     }
 
     /// Runs a request and gives its answer. A server out of reach ends the session, anything else is shown.
-    private func attempt<T: Sendable>(_ work: (any ElasticService) async throws -> T) async -> T? {
+    private func attempt<T: Sendable>(stale: () -> Bool = { false },
+                                      _ work: (any ElasticService) async throws -> T) async -> T? {
         guard let service else { return nil }
+        let link = link
         do {
             return try await work(service)
         } catch {
-            guard self.service != nil, !closed else { return nil }
+            // What is no longer wanted, or came from an earlier connection, has nothing to say.
+            guard link == self.link, !closed, !stale() else { return nil }
             switch error {
             case CoreError.ConnectionLost, CoreError.Unreachable:
                 await dropService()
@@ -149,13 +156,16 @@ public final class ElasticTabSession: LiveSession {
         (result, fields, page, selectedRow) = (nil, [], 0, nil)
         fieldsAsked += 1
         let asked = fieldsAsked
+        submitted = query
         await load(page: 0)
         guard asked == fieldsAsked else { return }
-        if let found = await attempt({ try await $0.fields(index: name) }), asked == fieldsAsked { fields = found }
+        let found = await attempt(stale: { asked != fieldsAsked }) { try await $0.fields(index: name) }
+        if let found, asked == fieldsAsked { fields = found }
     }
 
     public func search() async {
         errorMessage = nil
+        submitted = query
         await load(page: 0)
     }
 
@@ -167,14 +177,18 @@ public final class ElasticTabSession: LiveSession {
     private func load(page wanted: Int) async {
         guard let index else { return }
         searchAsked += 1
-        let (asked, query) = (searchAsked, query)
+        let (asked, query) = (searchAsked, submitted)
         let from = wanted * Self.hitsPerPage
         isSearching = true
         defer { if asked == searchAsked { isSearching = false } }
-        let found = await attempt { try await $0.search(index: index, query: query, from: from) }
+        let found = await attempt(stale: { asked != searchAsked }) {
+            try await $0.search(index: index, query: query, from: from)
+        }
         guard asked == searchAsked else { return }
         // Old rows under a new query would pass for its answer.
-        (result, page, selectedRow) = (found, wanted, nil)
+        let chosen = selectedHit?.id
+        (result, page) = (found, wanted)
+        selectedRow = found?.hits.firstIndex { $0.id == chosen }
     }
 
     public func send(_ text: String) async {
@@ -188,7 +202,7 @@ public final class ElasticTabSession: LiveSession {
         }
         isSending = true
         defer { if asked == requestAsked { isSending = false } }
-        let answer = await attempt {
+        let answer = await attempt(stale: { asked != requestAsked }) {
             try await $0.request(method: request.method, path: request.path, body: request.body)
         }
         if asked == requestAsked { response = answer }

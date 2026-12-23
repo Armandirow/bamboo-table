@@ -17,7 +17,7 @@ struct DocumentsView: View {
             }
             if let grid = session.grid {
                 DataGrid(result: grid, page: session.page, theme: theme, notify: { copyNote = $0 },
-                         onSelect: { session.selectedRow = $0 })
+                         onSelect: { session.selectedRow = $0 }, selected: session.selectedRow)
                 pager
                 if let hit = session.selectedHit {
                     BambooRule()

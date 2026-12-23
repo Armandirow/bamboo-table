@@ -40,7 +40,7 @@ struct RequestView: View {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let response = session.response {
                     VStack(alignment: .leading, spacing: 4) {
-                        if response.cut { Text("Only the first 5 MB were read.").foregroundStyle(.orange) }
+                        if response.cut { Text("Only the first 5 MB are shown.").foregroundStyle(.orange) }
                         // A text view stays quick with a long answer.
                         PlainEditor(text: .constant(response.body), color: NSColor(theme.text), editable: false)
                     }
