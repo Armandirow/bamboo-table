@@ -45,6 +45,7 @@ struct DataGrid: NSViewRepresentable {
         table.columnAutoresizingStyle = .noColumnAutoresizing
         table.gridStyleMask = [.solidHorizontalGridLineMask]
         table.rowHeight = 24
+        table.intercellSpacing = NSSize(width: 0, height: 1)
         table.headerView = GridHeaderView(frame: NSRect(x: 0, y: 0, width: 0, height: 26))
         table.style = .plain
         table.target = coordinator
@@ -182,7 +183,7 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     /// Wide enough for the header and the first rows, within limits.
     private func width(of column: Int, named name: String) -> CGFloat {
         let longest = grid.result.rows.prefix(50).map { CellDisplay($0[column]).text.count }.max() ?? 0
-        return min(max(CGFloat(max(longest, name.count)) * 7.4 + 20, 60), 340)
+        return min(max(CGFloat(max(longest, name.count)) * 7.4 + 28, 60), 340)
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
@@ -235,7 +236,7 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         cell.addSubview(field)
         cell.textField = field
         NSLayoutConstraint.activate([
-            field.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+            field.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 12),
             field.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
             field.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
         ])

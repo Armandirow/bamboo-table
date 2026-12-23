@@ -42,3 +42,10 @@ func markIsTheIconWithItsDiscs(dark: Bool) throws {
     #expect(pixels.filter { close($0, red) }.count > 500)
     #expect(pixels.contains { close($0, blue) })
 }
+
+/// Views redraw on every keystroke; the drawings must not be parsed each time.
+@MainActor @Test func drawingsAreParsedOnce() {
+    let green = RGB(r: 0, g: 1, b: 0)
+    #expect(Artwork.grove(green) === Artwork.grove(green))
+    #expect(Artwork.grove(green) !== Artwork.grove(RGB(r: 1, g: 0, b: 0)))
+}

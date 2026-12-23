@@ -168,3 +168,8 @@ private final class StaleClickTable: GridTableView {
     #expect(row.accent == red.accent)
     #expect(grid.table.tableColumns.map(\.title) == ["id", "name", "note"])
 }
+
+/// Cell tints make one band across a row only when the cells touch.
+@Test @MainActor func cellsLeaveNoGapBetweenThem() {
+    #expect(Harness().table.intercellSpacing.width == 0)
+}

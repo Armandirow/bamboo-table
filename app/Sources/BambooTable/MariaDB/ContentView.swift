@@ -20,7 +20,7 @@ struct ContentPane: View {
                         .onSubmit { reload() }
                     Button("Refresh", systemImage: "arrow.clockwise", action: reload)
                         .labelStyle(.iconOnly)
-                        .buttonStyle(.bambooPlain)
+                        .buttonStyle(.bambooIcon)
                         .keyboardShortcut("r")
                 }
                 if let content = session.content {
@@ -55,7 +55,7 @@ struct ContentPane: View {
             if let shape = session.content.flatMap(TableShape.init) {
                 Button("Add row", systemImage: "plus") { session.addRow(in: shape) }
                     .labelStyle(.iconOnly)
-                    .buttonStyle(.bambooPlain)
+                    .buttonStyle(.bambooIcon)
                     .help("Add row")
             }
         }

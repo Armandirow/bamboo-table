@@ -2,7 +2,8 @@ import BambooKit
 import SwiftUI
 
 struct BambooButtonStyle: ButtonStyle {
-    enum Kind { case primary, plain, danger }
+    /// `icon` is a plain button with a symbol alone, kept narrow.
+    enum Kind { case primary, plain, danger, icon }
     let kind: Kind
 
     func makeBody(configuration: Configuration) -> some View {
@@ -18,10 +19,14 @@ struct BambooButtonStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .fontWeight(kind == .primary ? .bold : .regular)
+                // A narrow window takes room from texts that can lose it, not from buttons.
+                .lineLimit(1)
+                .fixedSize()
                 .foregroundStyle(Color(kind == .primary ? theme.onAccent
                     : kind == .danger ? RGB(hex: "#E5534B")!.legible(on: theme.field) : theme.text))
-                .padding(.horizontal, 12)
+                .padding(.horizontal, kind == .icon ? 6 : 12)
                 .padding(.vertical, 5)
+                .frame(minHeight: 26)
                 .background(Color(kind == .primary ? theme.accent : theme.field), in: .rect(cornerRadius: 8))
                 .overlay {
                     RoundedRectangle(cornerRadius: 8)
@@ -36,6 +41,7 @@ struct BambooButtonStyle: ButtonStyle {
 extension ButtonStyle where Self == BambooButtonStyle {
     static var bamboo: BambooButtonStyle { BambooButtonStyle(kind: .primary) }
     static var bambooPlain: BambooButtonStyle { BambooButtonStyle(kind: .plain) }
+    static var bambooIcon: BambooButtonStyle { BambooButtonStyle(kind: .icon) }
     static var bambooDanger: BambooButtonStyle { BambooButtonStyle(kind: .danger) }
 }
 

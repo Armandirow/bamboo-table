@@ -80,7 +80,7 @@ struct EditableGrid: View {
         let count = session.buffer(for: shape).changes.count
         return HStack {
             Image(systemName: "pencil.circle.fill").foregroundStyle(.orange)
-            Text("\(count) change\(count == 1 ? "" : "s") not written yet")
+            Text("\(count) change\(count == 1 ? "" : "s") not written yet").lineLimit(1)
             if session.isApplying { ProgressView().controlSize(.small) }
             Spacer()
             Button("Discard") { session.discard(shape) }.buttonStyle(.bambooPlain)

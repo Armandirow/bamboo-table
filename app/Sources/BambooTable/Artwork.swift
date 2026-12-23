@@ -19,7 +19,15 @@ enum Artwork {
             .replacingOccurrences(of: "CUT", with: hex(cut)))
     }
 
-    private static func image(_ svg: String) -> NSImage { NSImage(data: Data(svg.utf8)) ?? NSImage() }
+    /// One image per drawing and colour: there are few, and views ask for them often.
+    private static var images: [String: NSImage] = [:]
+
+    private static func image(_ svg: String) -> NSImage {
+        if let image = images[svg] { return image }
+        let image = NSImage(data: Data(svg.utf8)) ?? NSImage()
+        images[svg] = image
+        return image
+    }
 
     private static func hex(_ c: RGB) -> String {
         String(format: "#%02X%02X%02X", Int((c.r * 255).rounded()), Int((c.g * 255).rounded()), Int((c.b * 255).rounded()))

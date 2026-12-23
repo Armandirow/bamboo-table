@@ -10,7 +10,7 @@ struct PageBar: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             button("First page", "backward.end", enabled: session.page > 0) { await session.go(toPage: 0) }
             button("Previous page", "chevron.left", enabled: session.page > 0) {
                 await session.go(toPage: session.page - 1)
@@ -19,7 +19,7 @@ struct PageBar: View {
                 .labelsHidden()
                 .textFieldStyle(.plain)
                 .multilineTextAlignment(.center)
-                .frame(width: 64)
+                .frame(width: 48)
                 .padding(.vertical, 4)
                 .background(Color(theme.field), in: .rect(cornerRadius: 8))
                 .focused($typing)
@@ -28,7 +28,7 @@ struct PageBar: View {
                     typing = false
                 }
             if let pages = session.pageCount {
-                Text("of \(session.exactRows == nil ? "~" : "")\(pages.formatted())")
+                Text("of \(session.exactRows == nil ? "~" : "")\(pages.formatted())").fixedSize()
             }
             button("Next page", "chevron.right", enabled: session.hasNextPage) {
                 await session.go(toPage: session.page + 1)
@@ -42,6 +42,7 @@ struct PageBar: View {
                 Button("Count") { Task { await session.countRows() } }
                     .buttonStyle(.plain)
                     .foregroundStyle(Color(theme.accent))
+                    .fixedSize()
                     .help("Count the matching rows exactly. This can take a while on large tables.")
             }
         }
@@ -62,7 +63,7 @@ struct PageBar: View {
                         action: @escaping @MainActor () async -> Void) -> some View {
         Button(title, systemImage: icon) { move(action) }
             .labelStyle(.iconOnly)
-            .buttonStyle(.bambooPlain)
+            .buttonStyle(.bambooIcon)
             .help(title)
             .disabled(!enabled || session.isLoading)
     }
