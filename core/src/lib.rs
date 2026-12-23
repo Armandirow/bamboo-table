@@ -1,3 +1,4 @@
+pub mod elastic;
 mod endpoint;
 mod error;
 pub mod mariadb;

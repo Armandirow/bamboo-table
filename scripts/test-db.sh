@@ -10,6 +10,7 @@ db=bambootable-test-mariadb
 password=bamboo-test-pw
 ssh=bambootable-test-sshd
 redis=bambootable-test-redis
+es=bambootable-test-es
 keys="$root/core/target/test-ssh"
 
 up_ssh() {
@@ -59,6 +60,28 @@ seed_queues() {
     docker run --rm --network "$net" bambootable-test-bullseed
 }
 
+# The version the user runs. A reader role that cannot write backs up the app's own list.
+up_es() {
+    if ! docker inspect "$es" >/dev/null 2>&1; then
+        docker run -d --name "$es" --network "$net" -p 127.0.0.1:39200:9200 \
+            -e discovery.type=single-node -e xpack.security.enabled=true -e xpack.security.authc.api_key.enabled=true -e ELASTIC_PASSWORD="$password" \
+            -e ES_JAVA_OPTS='-Xms512m -Xmx512m' docker.elastic.co/elasticsearch/elasticsearch:7.17.23 >/dev/null
+    else
+        docker start "$es" >/dev/null
+    fi
+    for _ in $(seq 90); do
+        ecurl '_cluster/health?wait_for_status=yellow&timeout=1s' -f >/dev/null 2>&1 && break
+        sleep 1
+    done
+    ecurl '_security/role/bamboo_reader' -f -X PUT -d '{"cluster":["monitor"],
+        "indices":[{"names":["*"],"privileges":["read","monitor","view_index_metadata"]}]}' >/dev/null
+    ecurl '_security/user/reader' -f -X PUT -d '{"password":"reader-pw","roles":["bamboo_reader"]}' >/dev/null
+}
+
+ecurl() {
+    curl -s -u "elastic:$password" -H 'Content-Type: application/json' "http://127.0.0.1:39200/$1" "${@:2}"
+}
+
 rcli() {
     docker exec -e REDISCLI_AUTH="$password" "$redis" redis-cli "$@"
 }
@@ -73,6 +96,7 @@ up() {
     fi
     up_ssh
     up_redis
+    up_es
     # TCP only answers once the real server, not the init one, is up.
     for _ in $(seq 60); do
         docker exec "$db" mariadb --protocol=tcp -h127.0.0.1 -uroot -p"$password" -e 'select 1' >/dev/null 2>&1 && return 0
@@ -86,7 +110,7 @@ case "${1:-}" in
     up) up ;;
     test) up; cd "$root/core" && cargo test "${@:2}" -- --include-ignored --test-threads=4 ;;
     down)
-        docker rm -f "$db" "$ssh" "$redis" >/dev/null 2>&1 || true
+        docker rm -f "$db" "$ssh" "$redis" "$es" >/dev/null 2>&1 || true
         docker network rm "$net" >/dev/null 2>&1 || true
         ;;
     *) echo "usage: $0 up|test|down" >&2; exit 2 ;;

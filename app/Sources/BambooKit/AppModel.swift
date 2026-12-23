@@ -19,6 +19,7 @@ public final class AppModel {
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
     @ObservationIgnored let maria: MariaConnector
     @ObservationIgnored let redis: RedisConnector
+    @ObservationIgnored let elastic: ElasticConnector
     /// Live connections by tab, each with the settings it was opened from.
     @ObservationIgnored private var sessions: [UUID: (connection: Connection, session: any LiveSession)] = [:]
     @ObservationIgnored private var closing: [Task<Void, Never>] = []
@@ -26,11 +27,13 @@ public final class AppModel {
     private var sessionGeneration = 0
 
     public init(store: WorkspaceStore, secrets: SecretStore, maria: @escaping MariaConnector = RustMaria.connect,
-                redis: @escaping RedisConnector = RustRedis.connect) {
+                redis: @escaping RedisConnector = RustRedis.connect,
+                elastic: @escaping ElasticConnector = RustElastic.connect) {
         self.store = store
         self.secrets = secrets
         self.maria = maria
         self.redis = redis
+        self.elastic = elastic
         libraryStore = QueryLibraryStore(beside: store.url)
         let loaded = libraryStore.load()
         library = loaded.library
@@ -181,10 +184,26 @@ public final class AppModel {
         return session
     }
 
+    /// The same for an Elasticsearch tab. Nil for other engines.
+    public func elasticSession(for tabID: UUID) -> ElasticTabSession? {
+        _ = sessionGeneration
+        guard let tab = workspace.tabs.first(where: { $0.id == tabID }),
+              let connection = workspace.connection(tab.connectionID), connection.engine == .elasticsearch
+        else { return nil }
+        if let existing = sessions[tabID] { return existing.session as? ElasticTabSession }
+
+        let session = ElasticTabSession(config: elasticConfig(connection, password: storedPassword(connection.id)),
+                                        connector: elastic)
+        sessions[tabID] = (connection, session)
+        return session
+    }
+
     /// Logs in once to try the settings.
     public func testLogin(_ connection: Connection, password: String?) async -> String {
         do {
-            if connection.engine == .redis {
+            if connection.engine == .elasticsearch {
+                await (try await elastic(elasticConfig(connection, password: password))).close()
+            } else if connection.engine == .redis {
                 await (try await redis(redisConfig(connection, password: password))).close()
             } else {
                 await (try await maria(mariaConfig(connection, password: password))).close()
