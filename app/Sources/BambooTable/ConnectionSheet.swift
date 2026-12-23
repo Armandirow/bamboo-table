@@ -16,39 +16,16 @@ struct ConnectionSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Form {
-                Section {
-                    TextField("Name", text: $draft.name)
-                    Picker("Database", selection: Binding(get: { draft.engine }, set: { draft.setEngine($0) })) {
-                        ForEach(Engine.allCases, id: \.self) { Text($0.displayName).tag($0) }
-                    }
-                    Picker("Group", selection: $draft.groupID) {
-                        ForEach(model.workspace.groups) { Text($0.name).tag($0.id) }
-                    }
+            ScrollView {
+                VStack(spacing: 10) {
+                    Text(isNew ? "New connection" : "Edit connection")
+                        .font(.title3.bold()).frame(maxWidth: .infinity, alignment: .leading)
+                    engines
+                    fields
                 }
-                Section("Server") {
-                    TextField("Host", text: $draft.host)
-                    TextField("Port", text: $draft.port)
-                    TextField("User", text: $draft.user)
-                    SecureField(draft.engine == .elasticsearch ? "API key or password" : "Password",
-                                text: $password, prompt: Text(isNew ? "" : "Unchanged"))
-                        .disabled(removePassword)
-                    if !isNew {
-                        Toggle("Remove saved password", isOn: $removePassword)
-                    }
-                    TextField("Default database", text: $draft.database)
-                    Toggle("Use TLS", isOn: Binding(get: { draft.usesTLS }, set: { draft.setTLS($0) }))
-                }
-                Section("SSH tunnel") {
-                    Toggle("Connect through SSH", isOn: $draft.usesTunnel)
-                    if draft.usesTunnel {
-                        TextField("SSH host or config alias", text: $draft.tunnelHost)
-                        TextField("SSH user", text: $draft.tunnelUser)
-                        TextField("SSH port", text: $draft.tunnelPort)
-                    }
-                }
+                .padding([.horizontal, .top])
+                .padding(.bottom, 4)
             }
-            .formStyle(.grouped)
 
             VStack(alignment: .leading, spacing: 8) {
                 if let problem = draft.errors.first {
@@ -56,6 +33,7 @@ struct ConnectionSheet: View {
                 }
                 HStack {
                     Button("Test connection") { test() }
+                        .buttonStyle(.bambooPlain)
                         .disabled(testing || draft.portValue == nil || (draft.usesTunnel && draft.engine != .mariadb) || draft.connection() == nil)
                     if testing { ProgressView().controlSize(.small) }
                     if draft.usesTunnel && draft.engine != .mariadb {
@@ -64,8 +42,11 @@ struct ConnectionSheet: View {
                         Text(testResult).font(.callout).lineLimit(2)
                     }
                     Spacer()
-                    Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Cancel", role: .cancel) { dismiss() }
+                        .buttonStyle(.bambooPlain)
+                        .keyboardShortcut(.cancelAction)
                     Button("Save") { save() }
+                        .buttonStyle(.bamboo)
                         .keyboardShortcut(.defaultAction)
                         .disabled(draft.connection() == nil)
                 }
@@ -73,6 +54,7 @@ struct ConnectionSheet: View {
             .padding()
         }
         .frame(width: 520, height: 620)
+        .themedSheet(model.workspace.groups.first { $0.id == draft.groupID })
         .confirmationDialog("Discard unwritten changes?", isPresented: $confirmingDiscard) {
             Button("Save and discard", role: .destructive) { save(discarding: true) }
         } message: {
@@ -80,6 +62,51 @@ struct ConnectionSheet: View {
         }
         .onChange(of: draft) { testResult = nil }
         .onChange(of: password) { testResult = nil }
+    }
+
+    private var engines: some View {
+        HStack(spacing: 8) {
+            ForEach(Engine.allCases, id: \.self) { engine in
+                EngineChip(engine: engine, selected: draft.engine == engine) { draft.setEngine(engine) }
+            }
+        }
+        .padding(.bottom, 4)
+    }
+
+    @ViewBuilder private var fields: some View {
+        FormRow("Name") { TextField("Name", text: $draft.name).bambooInput() }
+        FormRow("Group") {
+            Picker("Group", selection: $draft.groupID) {
+                ForEach(model.workspace.groups) { Text($0.name).tag($0.id) }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+        FormRow("Host") { TextField("Host", text: $draft.host).bambooInput() }
+        FormRow("Port") { TextField("Port", text: $draft.port).bambooInput() }
+        FormRow("User") { TextField("User", text: $draft.user).bambooInput() }
+        FormRow(draft.engine == .elasticsearch ? "API key" : "Password") {
+            SecureField(draft.engine == .elasticsearch ? "API key or password" : "Password",
+                        text: $password, prompt: Text(isNew ? "" : "Unchanged"))
+                .bambooInput()
+                .disabled(removePassword)
+        }
+        if !isNew {
+            FormRow("") { Toggle("Remove saved password", isOn: $removePassword).toggleStyle(.switch) }
+        }
+        FormRow("Database") { TextField("Default database", text: $draft.database).bambooInput() }
+        FormRow("TLS") {
+            Toggle("Use TLS", isOn: Binding(get: { draft.usesTLS }, set: { draft.setTLS($0) }))
+                .toggleStyle(.switch).labelsHidden()
+        }
+        FormRow("SSH tunnel") {
+            Toggle("Connect through SSH", isOn: $draft.usesTunnel).toggleStyle(.switch).labelsHidden()
+        }
+        if draft.usesTunnel {
+            FormRow("SSH host") { TextField("Host or config alias", text: $draft.tunnelHost, prompt: Text("Host or config alias")).bambooInput() }
+            FormRow("SSH user") { TextField("SSH user", text: $draft.tunnelUser).bambooInput() }
+            FormRow("SSH port") { TextField("SSH port", text: $draft.tunnelPort).bambooInput() }
+        }
     }
 
     /// MariaDB logs in, through the tunnel if any; other engines only check the port.
@@ -124,5 +151,31 @@ struct ConnectionSheet: View {
             model.mutate { _ = $0.openTab(connection.id) }
         }
         dismiss()
+    }
+}
+
+/// One of the four engines to choose from; all the same size.
+private struct EngineChip: View {
+    let engine: Engine
+    let selected: Bool
+    let choose: () -> Void
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        Button(action: choose) {
+            HStack(spacing: 6) {
+                EngineBadge(engine: engine)
+                Text(engine.displayName).font(.callout).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, minHeight: 32)
+            .background(Color(theme.field), in: .rect(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color(selected ? theme.accent : theme.line), lineWidth: selected ? 2 : 1)
+            }
+            .contentShape(.rect(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

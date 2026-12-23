@@ -28,7 +28,21 @@ private struct Themed: ViewModifier {
     }
 }
 
+private struct SheetSurface: ViewModifier {
+    let group: ConnectionGroup?
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        content
+            .background(Color(Theme(dark: scheme == .dark, accentHex: group?.colorHex).background))
+            .themed(group)
+    }
+}
+
 extension View {
+    /// A sheet in the colours of a group.
+    func themedSheet(_ group: ConnectionGroup?) -> some View { modifier(SheetSurface(group: group)) }
+
     /// Colours this view and its children after the appearance and the group.
     func themed(_ group: ConnectionGroup?) -> some View { modifier(Themed(group: group)) }
 }

@@ -10,9 +10,10 @@ struct GroupSettingsSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Form {
-                TextField("Name", text: $group.name)
-                LabeledContent("Colour") {
+            VStack(spacing: 12) {
+                Text("Group settings").font(.title3.bold()).frame(maxWidth: .infinity, alignment: .leading)
+                FormRow("Name") { TextField("Name", text: $group.name).bambooInput() }
+                FormRow("Colour") {
                     HStack(spacing: 8) {
                         ForEach(Palette.groupColors, id: \.self) { hex in
                             Button {
@@ -29,24 +30,29 @@ struct GroupSettingsSheet: View {
                             .labelsHidden()
                     }
                 }
-                Toggle("Warning banner", isOn: $group.showsBanner)
-                Toggle("Confirm before write", isOn: $group.confirmsWrites)
+                FormRow("Banner") { Toggle("Warning banner", isOn: $group.showsBanner).toggleStyle(.switch) }
+                FormRow("Writes") { Toggle("Confirm before write", isOn: $group.confirmsWrites).toggleStyle(.switch) }
             }
-            .formStyle(.grouped)
+            .padding([.horizontal, .top])
             HStack {
                 Button("Delete group…", role: .destructive) { confirmingDelete = true }
+                    .buttonStyle(.bambooDanger)
                 Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .buttonStyle(.bambooPlain)
+                    .keyboardShortcut(.cancelAction)
                 Button("Save") {
                     model.mutate { $0.updateGroup(group) }
                     dismiss()
                 }
+                .buttonStyle(.bamboo)
                 .keyboardShortcut(.defaultAction)
                 .disabled(group.name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             .padding()
         }
         .frame(width: 440)
+        .themedSheet(group)
         .confirmationDialog("Delete “\(group.name)”?", isPresented: $confirmingDelete) {
             Button("Delete group", role: .destructive) {
                 model.deleteGroup(group.id)

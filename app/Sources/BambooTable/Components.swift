@@ -72,3 +72,45 @@ struct EmptyArt<Actions: View>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
+
+/// The fill and border that make a text field stand out in a sheet.
+private struct BambooInput: ViewModifier {
+    @Environment(\.theme) private var theme
+    @FocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .textFieldStyle(.plain)
+            .labelsHidden()
+            .focused($focused)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color(theme.input), in: .rect(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color(focused ? theme.accent : theme.inputBorder), lineWidth: focused ? 2 : 1)
+            }
+    }
+}
+
+extension View {
+    func bambooInput() -> some View { modifier(BambooInput()) }
+}
+
+/// A labelled line of a sheet.
+struct FormRow<Content: View>: View {
+    let label: String
+    @ViewBuilder var content: Content
+
+    init(_ label: String, @ViewBuilder content: () -> Content) {
+        self.label = label
+        self.content = content()
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(label).foregroundStyle(.secondary).frame(width: 96, alignment: .trailing)
+            content.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
