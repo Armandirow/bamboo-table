@@ -15,6 +15,10 @@ struct TabContentView: View {
             RedisTabView(session: session)
                 .id(ObjectIdentifier(session))
                 .task(id: ObjectIdentifier(session)) { await session.connect() }
+        } else if let session = model.elasticSession(for: tab.id) {
+            ElasticTabView(session: session, tabID: tab.id)
+                .id(ObjectIdentifier(session))
+                .task(id: ObjectIdentifier(session)) { await session.connect() }
         } else {
             scratchpad
         }

@@ -11,8 +11,10 @@ struct QuickJumpView: View {
 
     var body: some View {
         let session = current
-        let items = jumpItems(model.workspace, query: query, tables: session?.tables.map(\.name) ?? [],
-                              database: session?.database ?? "")
+        let elastic = currentElastic
+        let items = jumpItems(model.workspace, query: query,
+                              tables: session?.tables.map(\.name) ?? elastic?.shownIndices.map(\.name) ?? [],
+                              database: session?.database ?? (elastic == nil ? "" : "index"))
 
         VStack(spacing: 0) {
             TextField("Jump to a group, tab or table…", text: $query)
@@ -71,6 +73,9 @@ struct QuickJumpView: View {
         if case .table(let name) = target, let session = current {
             session.mode = .content
             Task { await session.select(table: name) }
+        } else if case .table(let name) = target, let elastic = currentElastic {
+            elastic.view = .documents
+            Task { await elastic.select(index: name) }
         } else {
             model.mutate { $0.jump(to: target) }
         }
@@ -80,6 +85,12 @@ struct QuickJumpView: View {
     /// The active tab's connection, when it is there to ask.
     private var current: TabSession? {
         guard let tab = model.workspace.activeTabID, let session = model.session(for: tab),
+              session.state == .ready else { return nil }
+        return session
+    }
+
+    private var currentElastic: ElasticTabSession? {
+        guard let tab = model.workspace.activeTabID, let session = model.elasticSession(for: tab),
               session.state == .ready else { return nil }
         return session
     }

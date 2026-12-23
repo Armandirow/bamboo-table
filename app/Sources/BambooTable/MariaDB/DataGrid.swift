@@ -23,6 +23,8 @@ struct DataGrid: NSViewRepresentable {
     var theme = Theme(dark: true, accentHex: nil)
     /// Told when what was copied is not the whole of the values.
     var notify: (@MainActor (String) -> Void)?
+    /// Told the selected row, or nil.
+    var onSelect: (@MainActor (Int?) -> Void)?
 
     var rows: [EditRow] {
         let existing = result.rows.map(EditRow.existing)
@@ -268,6 +270,11 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         case .existing(let cells): editing.shape.canEdit(cells, column: column)
         case .draft: editing.shape.editable[column]
         }
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard let table else { return }
+        grid.onSelect?(table.selectedRow >= 0 ? table.selectedRow : nil)
     }
 
     @objc func doubleClicked() {

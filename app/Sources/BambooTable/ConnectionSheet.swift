@@ -37,7 +37,7 @@ struct ConnectionSheet: View {
                         .disabled(testing || draft.portValue == nil || (draft.usesTunnel && !logsIn(draft.engine)) || draft.connection() == nil)
                     if testing { ProgressView().controlSize(.small) }
                     if draft.usesTunnel && !logsIn(draft.engine) {
-                        Text("Tunnel testing works for MariaDB and Redis only so far").font(.callout).foregroundStyle(.secondary)
+                        Text("Tunnel testing is not available for ClickHouse yet").font(.callout).foregroundStyle(.secondary)
                     } else if let testResult {
                         Text(testResult).font(.callout).lineLimit(2)
                     }
@@ -94,10 +94,12 @@ struct ConnectionSheet: View {
         if !isNew {
             FormRow("") { Toggle("Remove saved password", isOn: $removePassword).toggleStyle(.switch) }
         }
-        FormRow("Database") {
-            TextField("Default database", text: $draft.database,
-                      prompt: Text(draft.engine == .redis ? "0" : "").foregroundStyle(.secondary))
-                .bambooInput()
+        if draft.engine != .elasticsearch {
+            FormRow("Database") {
+                TextField("Default database", text: $draft.database,
+                          prompt: Text(draft.engine == .redis ? "0" : "").foregroundStyle(.secondary))
+                    .bambooInput()
+            }
         }
         if draft.engine == .redis {
             FormRow("Queue prefix") {
@@ -119,9 +121,9 @@ struct ConnectionSheet: View {
         }
     }
 
-    private func logsIn(_ engine: Engine) -> Bool { engine == .mariadb || engine == .redis }
+    private func logsIn(_ engine: Engine) -> Bool { engine != .clickhouse }
 
-    /// MariaDB and Redis log in, through the tunnel if any; other engines only check the port.
+    /// All but ClickHouse log in, through the tunnel if any; it only has its port checked.
     private func test() {
         guard let connection = draft.connection() else { return }
         let tested = (draft, password)
