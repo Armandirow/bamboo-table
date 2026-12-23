@@ -74,17 +74,17 @@ struct ConnectionSheet: View {
     }
 
     @ViewBuilder private var fields: some View {
-        FormRow("Name") { TextField("Name", text: $draft.name).bambooInput() }
+        FormRow("Name") { TextField("Name", text: $draft.name, prompt: Text("")).bambooInput() }
         FormRow("Group") {
-            Picker("Group", selection: $draft.groupID) {
+            BambooPicker(title: "Group",
+                         current: model.workspace.groups.first { $0.id == draft.groupID }?.name ?? "",
+                         selection: $draft.groupID) {
                 ForEach(model.workspace.groups) { Text($0.name).tag($0.id) }
             }
-            .labelsHidden()
-            .fixedSize()
         }
-        FormRow("Host") { TextField("Host", text: $draft.host).bambooInput() }
-        FormRow("Port") { TextField("Port", text: $draft.port).bambooInput() }
-        FormRow("User") { TextField("User", text: $draft.user).bambooInput() }
+        FormRow("Host") { TextField("Host", text: $draft.host, prompt: Text("")).bambooInput() }
+        FormRow("Port") { TextField("Port", text: $draft.port, prompt: Text("")).bambooInput() }
+        FormRow("User") { TextField("User", text: $draft.user, prompt: Text("")).bambooInput() }
         FormRow(draft.engine == .elasticsearch ? "API key" : "Password") {
             SecureField(draft.engine == .elasticsearch ? "API key or password" : "Password",
                         text: $password, prompt: Text(isNew ? "" : "Unchanged"))
@@ -94,7 +94,7 @@ struct ConnectionSheet: View {
         if !isNew {
             FormRow("") { Toggle("Remove saved password", isOn: $removePassword).toggleStyle(.switch) }
         }
-        FormRow("Database") { TextField("Default database", text: $draft.database).bambooInput() }
+        FormRow("Database") { TextField("Default database", text: $draft.database, prompt: Text("")).bambooInput() }
         FormRow("TLS") {
             Toggle("Use TLS", isOn: Binding(get: { draft.usesTLS }, set: { draft.setTLS($0) }))
                 .toggleStyle(.switch).labelsHidden()
@@ -103,9 +103,9 @@ struct ConnectionSheet: View {
             Toggle("Connect through SSH", isOn: $draft.usesTunnel).toggleStyle(.switch).labelsHidden()
         }
         if draft.usesTunnel {
-            FormRow("SSH host") { TextField("Host or config alias", text: $draft.tunnelHost, prompt: Text("Host or config alias")).bambooInput() }
-            FormRow("SSH user") { TextField("SSH user", text: $draft.tunnelUser).bambooInput() }
-            FormRow("SSH port") { TextField("SSH port", text: $draft.tunnelPort).bambooInput() }
+            FormRow("SSH host") { TextField("Host or config alias", text: $draft.tunnelHost, prompt: Text("Host or config alias").foregroundStyle(.secondary)).bambooInput() }
+            FormRow("SSH user") { TextField("SSH user", text: $draft.tunnelUser, prompt: Text("")).bambooInput() }
+            FormRow("SSH port") { TextField("SSH port", text: $draft.tunnelPort, prompt: Text("")).bambooInput() }
         }
     }
 
@@ -163,9 +163,9 @@ private struct EngineChip: View {
 
     var body: some View {
         Button(action: choose) {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 EngineBadge(engine: engine)
-                Text(engine.displayName).font(.callout).lineLimit(1)
+                Text(engine.displayName).font(.system(size: 12)).lineLimit(1)
             }
             .frame(maxWidth: .infinity, minHeight: 32)
             .background(Color(theme.field), in: .rect(cornerRadius: 8))

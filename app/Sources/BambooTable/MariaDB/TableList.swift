@@ -10,11 +10,11 @@ struct TableList: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            Picker("Database", selection: Binding(get: { session.database ?? "" },
-                                                  set: { name in Task { await session.select(database: name) } })) {
+            BambooPicker(title: "Database", current: session.database ?? "Choose a database",
+                         selection: Binding(get: { session.database ?? "" },
+                                            set: { name in Task { await session.select(database: name) } })) {
                 ForEach(session.databases, id: \.self) { Text($0).tag($0) }
             }
-            .labelsHidden()
             TextField("Filter tables…", text: $search).bambooField()
             ScrollViewReader { scroll in
                 ScrollView {

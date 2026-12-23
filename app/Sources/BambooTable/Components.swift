@@ -151,3 +151,36 @@ struct BambooSegmented: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
+
+/// A popup list drawn as a field; the system's own popup button does not take the theme.
+struct BambooPicker<Value: Hashable, Options: View>: View {
+    let title: String
+    let current: String
+    @Binding var selection: Value
+    @ViewBuilder var options: Options
+    var fill: KeyPath<Theme, RGB> = \.field
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        Menu {
+            Picker(title, selection: $selection) { options }
+                .pickerStyle(.inline)
+                .labelsHidden()
+        } label: {
+            HStack {
+                Text(current).lineLimit(1)
+                Spacer()
+                Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color(theme[keyPath: fill]), in: .rect(cornerRadius: 8))
+            .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(theme.line)) }
+            .contentShape(.rect)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .accessibilityLabel(title)
+    }
+}

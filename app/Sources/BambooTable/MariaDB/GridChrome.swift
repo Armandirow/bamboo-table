@@ -55,8 +55,8 @@ final class GridHeaderCell: NSTableHeaderCell {
             .foregroundColor: NSColor(descending == nil ? theme.dim : theme.accent),
         ])
         let height = text.size().height
-        text.draw(in: NSRect(x: frame.minX + 6, y: frame.midY - height / 2,
-                             width: max(frame.width - 12, 0), height: height))
+        text.draw(in: NSRect(x: frame.minX + 12, y: frame.midY - height / 2,
+                             width: max(frame.width - 18, 0), height: height))
     }
 
     override func highlight(_ flag: Bool, withFrame frame: NSRect, in view: NSView) {
