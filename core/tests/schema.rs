@@ -54,3 +54,20 @@ async fn quoted_names_work() {
     let s = session.structure(db, "we`ird name".into()).await.unwrap();
     assert_eq!(s.columns.len(), 1);
 }
+
+#[tokio::test]
+#[ignore]
+async fn columns_of_every_table_and_view() {
+    let (session, db) = fixture().await;
+    let columns: Vec<(String, Vec<String>)> =
+        session.columns(db).await.unwrap().into_iter().map(|t| (t.table, t.columns)).collect();
+    let expected: Vec<(String, Vec<String>)> = [
+        ("big_orders", vec!["id"]),
+        ("orders", vec!["id", "customer", "note", "total"]),
+        ("we`ird name", vec!["a"]),
+    ]
+    .into_iter()
+    .map(|(t, c)| (t.into(), c.into_iter().map(String::from).collect()))
+    .collect();
+    assert_eq!(columns, expected);
+}

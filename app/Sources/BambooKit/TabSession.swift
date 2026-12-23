@@ -12,6 +12,9 @@ public struct TableID: Hashable, Sendable {
     public let table: String
 }
 
+/// What the column beside the views lists.
+public enum SidebarList: Sendable { case tables, saved }
+
 /// One tab's connection and what it is looking at.
 @MainActor @Observable
 public final class TabSession {
@@ -29,6 +32,9 @@ public final class TabSession {
     public private(set) var database: String?
     public private(set) var tables: [TableInfo] = []
     public private(set) var table: String?
+    /// Column names by table, once loaded, for completion.
+    private var columnNames: [String: [String]] = [:]
+    @ObservationIgnored private(set) var namesTask: Task<Void, Never>?
     public private(set) var structure: TableStructure?
     public private(set) var content: QueryResult?
     /// The page of the table being shown, from 0.
@@ -42,8 +48,15 @@ public final class TabSession {
     /// The last failure that left the connection usable.
     public var errorMessage: String?
     public var mode = ViewMode.content {
-        didSet { if mode != oldValue { viewChanged() } }
+        didSet {
+            guard mode != oldValue else { return }
+            sidebar = mode == .query ? .saved : .tables
+            viewChanged()
+        }
     }
+    public var sidebar = SidebarList.tables
+    /// A saved query waiting for the editor to take it.
+    public var insertion: String?
     public var filter = ""
     public private(set) var sort: Sort?
     public private(set) var queryResult: QueryResult?
@@ -62,6 +75,8 @@ public final class TabSession {
     @ObservationIgnored private var serverDatabase: String?
 
     @ObservationIgnored public var onViewChange: ((String?, String?, ViewMode) -> Void)?
+    /// Told of each statement of the query view as it is sent.
+    @ObservationIgnored public var onRun: ((String) -> Void)?
     @ObservationIgnored let confirmsWrites: () -> Bool
     @ObservationIgnored private let connector: MariaConnector
     @ObservationIgnored private(set) var service: (any MariaService)?
@@ -103,6 +118,8 @@ public final class TabSession {
             try await loadTables()
             state = .ready
             if let table { await select(table: table) }
+            // Last, so that nothing on screen waits for it.
+            loadNames()
         } catch {
             await dropService()
             state = .failed(message(of: error))
@@ -123,6 +140,27 @@ public final class TabSession {
         guard let service, let database else { return }
         tables = try await service.tables(database)
         if let table, !tables.contains(where: { $0.name == table }) { self.table = nil }
+    }
+
+    public var schema: SQLSchema { SQLSchema(tables: tables.map(\.name), columns: columnNames) }
+
+    /// Loads in the background; what is typed meanwhile gets keywords and table names.
+    private func loadNames() {
+        guard let service, let database else { return }
+        namesTask = Task {
+            do {
+                let found = try await service.columns(database)
+                guard database == self.database else { return }
+                columnNames = Dictionary(found.map { ($0.table, $0.columns) }, uniquingKeysWith: { first, _ in first })
+            } catch {
+                // Without them completion offers less, which is not worth a message.
+                if case CoreError.ConnectionLost = error { await fail(error) }
+            }
+        }
+    }
+
+    public func namesLoaded() async {
+        await namesTask?.value
     }
 
     /// Runs a request; a lost connection ends the session, anything else is just reported.
@@ -151,8 +189,10 @@ public final class TabSession {
         table = nil
         clearTable()
         tables = []
+        columnNames = [:]
         viewChanged()
         await attempt { _ in try await loadTables() }
+        if database == self.database { loadNames() }
     }
 
     public func select(table: String) async {
@@ -288,7 +328,8 @@ public final class TabSession {
         await service?.cancel()
     }
 
-    private func statement(in sql: String, selection: NSRange) -> String? {
+    /// The selection, or else the statement the cursor is in.
+    public func statement(in sql: String, selection: NSRange) -> String? {
         queryError = nil
         let text = sql as NSString
         if selection.length > 0, NSMaxRange(selection) <= text.length {
@@ -306,6 +347,7 @@ public final class TabSession {
         isRunning = true
         defer { isRunning = false }
         queryError = nil
+        onRun?(statement)
         do {
             if let database, database != serverDatabase {
                 _ = try await service.run("USE `\(database.replacingOccurrences(of: "`", with: "``"))`", access: .readWrite)
@@ -313,6 +355,11 @@ public final class TabSession {
             }
             queryResult = try await service.run(statement, access: access)
             lastQuery = statement
+            if changesSchema(statement) {
+                await attempt { _ in try await loadTables() }
+                if table == nil { clearTable() }
+                loadNames()
+            }
             // A typed USE moves the list on the left, so it always shows where statements run.
             if let name = usedDatabase(sql: statement) {
                 serverDatabase = name
@@ -329,6 +376,15 @@ public final class TabSession {
                 queryError = message(of: error)
             }
         }
+    }
+
+    private func changesSchema(_ statement: String) -> Bool {
+        let text = statement as NSString
+        guard let word = sqlTokens(sql: statement).first(where: { $0.kind != .space && $0.kind != .comment }) else {
+            return false
+        }
+        let verb = text.substring(with: NSRange(location: Int(word.start), length: Int(word.end - word.start)))
+        return ["CREATE", "ALTER", "DROP", "RENAME"].contains(verb.uppercased())
     }
 
     // MARK: Editing

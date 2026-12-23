@@ -42,6 +42,12 @@ pub struct TableStructure {
     pub indexes: Vec<IndexInfo>,
 }
 
+#[derive(Debug, uniffi::Record)]
+pub struct TableColumns {
+    pub table: String,
+    pub columns: Vec<String>,
+}
+
 impl MariaSession {
     /// Runs one of the core's own catalogue queries.
     pub(crate) async fn catalogue<T>(&self, sql: &str, params: impl Into<Params> + Send) -> Result<Vec<T>, CoreError>
@@ -81,6 +87,25 @@ impl MariaSession {
                 approx_rows,
             })
             .collect())
+    }
+
+    /// The column names of every table and view, for completion.
+    pub async fn columns(&self, database: String) -> Result<Vec<TableColumns>, CoreError> {
+        let rows: Vec<(String, String)> = self
+            .catalogue(
+                "SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS \
+                 WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME, ORDINAL_POSITION",
+                (database,),
+            )
+            .await?;
+        let mut tables: Vec<TableColumns> = Vec::new();
+        for (table, column) in rows {
+            match tables.last_mut() {
+                Some(last) if last.table == table => last.columns.push(column),
+                _ => tables.push(TableColumns { table, columns: vec![column] }),
+            }
+        }
+        Ok(tables)
     }
 
     pub async fn structure(&self, database: String, table: String) -> Result<TableStructure, CoreError> {

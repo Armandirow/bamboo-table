@@ -10,10 +10,12 @@ struct QuickJumpView: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        let items = jumpItems(model.workspace, query: query)
+        let session = current
+        let items = jumpItems(model.workspace, query: query, tables: session?.tables.map(\.name) ?? [],
+                              database: session?.database ?? "")
 
         VStack(spacing: 0) {
-            TextField("Jump to a group or tab…", text: $query)
+            TextField("Jump to a group, tab or table…", text: $query)
                 .textFieldStyle(.plain)
                 .font(.title3)
                 .padding(12)
@@ -25,7 +27,7 @@ struct QuickJumpView: View {
             BambooRule()
             ScrollViewReader { scroll in
                 ScrollView {
-                    VStack(spacing: 2) {
+                    LazyVStack(spacing: 2) {
                         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                             HStack {
                                 Text(item.title)
@@ -64,8 +66,21 @@ struct QuickJumpView: View {
 
     private func choose(_ items: [JumpItem]) {
         guard items.indices.contains(selection) else { return }
-        model.mutate { $0.jump(to: items[selection].target) }
+        let target = items[selection].target
+        if case .table(let name) = target, let session = current {
+            session.mode = .content
+            Task { await session.select(table: name) }
+        } else {
+            model.mutate { $0.jump(to: target) }
+        }
         _ = close()
+    }
+
+    /// The active tab's connection, when it is there to ask.
+    private var current: TabSession? {
+        guard let tab = model.workspace.activeTabID, let session = model.session(for: tab),
+              session.state == .ready else { return nil }
+        return session
     }
 
     private func close() -> KeyPress.Result {

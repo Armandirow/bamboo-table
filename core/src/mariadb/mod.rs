@@ -5,10 +5,12 @@ mod session;
 mod statements;
 mod value;
 
-pub use schema::{ColumnInfo, IndexInfo, TableInfo, TableKind, TableStructure};
+pub use schema::{ColumnInfo, IndexInfo, TableColumns, TableInfo, TableKind, TableStructure};
 
 pub use session::{MariaConfig, MariaSession, TunnelConfig};
 pub use query::{Access, ResultSet, Sort};
-pub use statements::{Statement, StatementKind, classify, split_statements, used_database};
+pub use statements::{
+    SqlToken, Statement, StatementKind, TokenKind, classify, sets_password, split_statements, sql_tokens, used_database,
+};
 pub use value::{Cell, ColumnSource, ResultColumn};
 pub use edit::{ColumnValue, EditTarget, RowChange, preview_sql};

@@ -125,31 +125,34 @@ struct FormRow<Content: View>: View {
     }
 }
 
-/// Structure, Content or Query.
-struct BambooSegmented: View {
-    @Binding var selection: ViewMode
+/// A choice between a few things, the current one filled with the accent.
+struct BambooSegmented<Value: Hashable>: View {
+    let label: String
+    @Binding var selection: Value
+    let segments: [(title: String, value: Value)]
+    /// Shares the whole width instead of fitting the titles.
+    var fills = false
     @Environment(\.theme) private var theme
 
     var body: some View {
         HStack(spacing: 0) {
-            segment("Structure", .structure)
-            segment("Content", .content)
-            segment("Query", .query)
+            ForEach(segments, id: \.value) { segment($0.title, $0.value) }
         }
         .padding(3)
         .background(Color(theme.field), in: .rect(cornerRadius: 9))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("View")
+        .accessibilityLabel(label)
     }
 
-    private func segment(_ title: String, _ mode: ViewMode) -> some View {
-        let selected = selection == mode
-        return Button { selection = mode } label: {
+    private func segment(_ title: String, _ value: Value) -> some View {
+        let selected = selection == value
+        return Button { selection = value } label: {
             Text(title)
                 .fontWeight(selected ? .bold : .regular)
                 .foregroundStyle(Color(selected ? theme.onAccent : theme.text))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 3)
+                .frame(maxWidth: fills ? .infinity : nil)
                 .background(Color(theme.accent, selected ? 1 : 0), in: .rect(cornerRadius: 7))
                 .contentShape(.rect(cornerRadius: 7))
         }

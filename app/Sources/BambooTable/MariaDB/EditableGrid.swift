@@ -20,7 +20,8 @@ struct EditableGrid: View {
     var body: some View {
         let shape = TableShape(result)
         VStack(spacing: 6) {
-            DataGrid(result: result, editing: shape.map(editing), sort: sort, onSort: onSort, page: page, theme: theme)
+            DataGrid(result: result, editing: shape.map(editing), sort: sort, onSort: onSort, page: page, theme: theme,
+                     notify: { session.errorMessage = $0 })
             if let failure = session.applyFailure {
                 HStack {
                     ErrorStrip(text: failure.message) { session.applyFailure = nil }

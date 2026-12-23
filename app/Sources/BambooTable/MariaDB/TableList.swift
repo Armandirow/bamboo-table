@@ -3,7 +3,8 @@ import BambooKit
 import SwiftUI
 
 struct TableList: View {
-    let session: TabSession
+    @Bindable var session: TabSession
+    let tabID: UUID
     @State private var search = ""
     @FocusState private var listFocused: Bool
     @Environment(\.theme) private var theme
@@ -15,6 +16,19 @@ struct TableList: View {
                                             set: { name in Task { await session.select(database: name) } })) {
                 ForEach(session.databases, id: \.self) { Text($0).tag($0) }
             }
+            BambooSegmented(label: "List", selection: $session.sidebar,
+                            segments: [("Tables", .tables), ("Saved", .saved)], fills: true)
+            switch session.sidebar {
+            case .tables: tables
+            case .saved: SavedList(session: session, tabID: tabID)
+            }
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 6)
+    }
+
+    private var tables: some View {
+        VStack(spacing: 6) {
             TextField("Filter tables…", text: $search).bambooField()
             ScrollViewReader { scroll in
                 ScrollView {
@@ -34,8 +48,6 @@ struct TableList: View {
                 }
             }
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 6)
     }
 
     private var shown: [TableInfo] {

@@ -52,3 +52,19 @@ private struct UUIDs { let shop, orders: UUID }
     #expect(f.ws.groups.last?.isCollapsed == false)
     #expect(f.ws.activeTabID == id.orders)
 }
+
+@Test func matchingTablesComeFirstAndAllFollowWhenNothingIsTyped() {
+    var workspace = Workspace()
+    let group = workspace.addGroup(name: "Local", colorHex: "#6FB35A")
+    let connection = Connection(groupID: group, name: "custom shop", engine: .mariadb, host: "h", port: 3306)
+    workspace.saveConnection(connection)
+    workspace.openTab(connection.id)
+    let tables = ["customers", "orders"]
+
+    let typed = jumpItems(workspace, query: "cus", tables: tables, database: "shop")
+    #expect(typed.map(\.title) == ["customers", "custom shop"])
+    #expect(typed.first?.target == .table("customers") && typed.first?.subtitle == "shop")
+    let all = jumpItems(workspace, query: "", tables: tables, database: "shop")
+    #expect(all.map(\.title) == ["Local", "custom shop", "customers", "orders"])
+    #expect(jumpItems(workspace, query: "").map(\.title) == ["Local", "custom shop"])
+}
