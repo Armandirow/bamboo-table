@@ -6,6 +6,7 @@ import SwiftUI
 struct SQLEditor: NSViewRepresentable {
     @Binding var text: String
     @Binding var selection: NSRange
+    @Binding var insertion: String?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -36,6 +37,12 @@ struct SQLEditor: NSViewRepresentable {
         guard let view = scroll.documentView as? NSTextView else { return }
         if view.string != text { view.string = text }
         paint(view, context.environment.theme)
+        // Later, as typing into the view changes state that SwiftUI is reading now.
+        if insertion != nil {
+            DispatchQueue.main.async { [coordinator = context.coordinator, weak view] in
+                if let view { coordinator.insert(into: view) }
+            }
+        }
     }
 
     private func paint(_ view: NSTextView, _ theme: Theme) {
@@ -48,6 +55,17 @@ struct SQLEditor: NSViewRepresentable {
         var editor: SQLEditor
 
         init(_ editor: SQLEditor) { self.editor = editor }
+
+        /// Adds the waiting query at the end, selected, in a way ⌘Z undoes.
+        func insert(into view: NSTextView) {
+            guard let sql = editor.insertion else { return }
+            editor.insertion = nil
+            let (addition, selection) = appendedQuery(sql, to: view.string)
+            view.insertText(addition, replacementRange: NSRange(location: (view.string as NSString).length, length: 0))
+            view.setSelectedRange(selection)
+            view.scrollRangeToVisible(selection)
+            view.window?.makeFirstResponder(view)
+        }
 
         func textDidChange(_ notification: Notification) {
             guard let view = notification.object as? NSTextView else { return }

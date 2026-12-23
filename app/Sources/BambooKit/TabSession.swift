@@ -12,6 +12,9 @@ public struct TableID: Hashable, Sendable {
     public let table: String
 }
 
+/// What the column beside the views lists.
+public enum SidebarList: Sendable { case tables, saved }
+
 /// One tab's connection and what it is looking at.
 @MainActor @Observable
 public final class TabSession {
@@ -42,8 +45,15 @@ public final class TabSession {
     /// The last failure that left the connection usable.
     public var errorMessage: String?
     public var mode = ViewMode.content {
-        didSet { if mode != oldValue { viewChanged() } }
+        didSet {
+            guard mode != oldValue else { return }
+            sidebar = mode == .query ? .saved : .tables
+            viewChanged()
+        }
     }
+    public var sidebar = SidebarList.tables
+    /// A saved query waiting for the editor to take it.
+    public var insertion: String?
     public var filter = ""
     public private(set) var sort: Sort?
     public private(set) var queryResult: QueryResult?
@@ -290,7 +300,8 @@ public final class TabSession {
         await service?.cancel()
     }
 
-    private func statement(in sql: String, selection: NSRange) -> String? {
+    /// The selection, or else the statement the cursor is in.
+    public func statement(in sql: String, selection: NSRange) -> String? {
         queryError = nil
         let text = sql as NSString
         if selection.length > 0, NSMaxRange(selection) <= text.length {

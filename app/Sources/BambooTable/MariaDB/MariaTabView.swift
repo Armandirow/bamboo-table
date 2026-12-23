@@ -16,7 +16,7 @@ struct MariaTabView: View {
             }
         case .ready:
             HStack(spacing: 0) {
-                TableList(session: session).frame(width: 200)
+                TableList(session: session, tabID: tabID).frame(width: 200)
                 BambooRule(vertical: true)
                 detail
             }
@@ -26,7 +26,8 @@ struct MariaTabView: View {
     private var detail: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                BambooSegmented(selection: $session.mode)
+                BambooSegmented(label: "View", selection: $session.mode,
+                                segments: [("Structure", .structure), ("Content", .content), ("Query", .query)])
                 if let table = session.table {
                     Text(table).fontWeight(.semibold).lineLimit(1)
                 }

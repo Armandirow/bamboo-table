@@ -12,6 +12,8 @@ public struct SavedQueries: Codable, Equatable, Sendable {
     public var bookmarks: [Bookmark] = []
     /// Newest first.
     public var history: [String] = []
+
+    public init() {}
 }
 
 public struct QueryLibrary: Codable, Equatable, Sendable {
