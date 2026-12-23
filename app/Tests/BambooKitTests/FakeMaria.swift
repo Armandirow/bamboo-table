@@ -47,6 +47,10 @@ final class FakeMaria: MariaService {
         try check()
         return TableStructure(columns: [], indexes: [])
     }
+    func columns(_ database: String) async throws -> [TableColumns] {
+        try check()
+        return [TableColumns(table: "people", columns: ["id", "name"])]
+    }
     func run(_ sql: String, access: Access) async throws -> QueryResult {
         log.withLock { $0.runs.append((sql, access)) }
         try check()

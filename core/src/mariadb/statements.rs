@@ -9,8 +9,8 @@ pub struct Statement {
     pub end: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Kind {
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum TokenKind {
     /// A keyword or bare name.
     Word,
     /// A string or quoted identifier.
@@ -24,7 +24,7 @@ pub(crate) enum Kind {
 
 #[derive(Debug)]
 pub(crate) struct Token {
-    pub kind: Kind,
+    pub kind: TokenKind,
     pub start: usize,
     pub end: usize,
     pub terminated: bool,
@@ -56,12 +56,12 @@ pub(crate) fn tokenize(sql: &str) -> Vec<Token> {
                     break;
                 }
             }
-            Kind::Quoted
+            TokenKind::Quoted
         } else if c == b'#' || (c == b'-' && at(i + 1) == b'-' && (i + 2 >= bytes.len() || at(i + 2) <= b' ')) {
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
-            Kind::Comment
+            TokenKind::Comment
         } else if c == b'/' && at(i + 1) == b'*' {
             let executable = at(i + 2) == b'!' || (at(i + 2) == b'M' && at(i + 3) == b'!');
             i += 2;
@@ -74,20 +74,20 @@ pub(crate) fn tokenize(sql: &str) -> Vec<Token> {
                 }
                 i += 1;
             }
-            if executable { Kind::Executable } else { Kind::Comment }
+            if executable { TokenKind::Executable } else { TokenKind::Comment }
         } else if c.is_ascii_whitespace() {
             while at(i).is_ascii_whitespace() {
                 i += 1;
             }
-            Kind::Space
+            TokenKind::Space
         } else if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80 {
             while at(i).is_ascii_alphanumeric() || matches!(at(i), b'_' | b'$') || at(i) >= 0x80 {
                 i += 1;
             }
-            Kind::Word
+            TokenKind::Word
         } else {
             i += 1;
-            Kind::Symbol
+            TokenKind::Symbol
         };
         // A trailing backslash can step past the end.
         i = i.min(bytes.len());
@@ -96,19 +96,42 @@ pub(crate) fn tokenize(sql: &str) -> Vec<Token> {
     tokens
 }
 
+#[derive(Debug, uniffi::Record)]
+pub struct SqlToken {
+    pub kind: TokenKind,
+    /// Offsets in UTF-16 units, as the editor counts.
+    pub start: u32,
+    pub end: u32,
+    pub terminated: bool,
+}
+
+/// The tokens covering the whole text, for colouring and completion.
+#[uniffi::export]
+pub fn sql_tokens(sql: String) -> Vec<SqlToken> {
+    let mut offset = 0;
+    tokenize(&sql)
+        .into_iter()
+        .map(|t| {
+            let start = offset;
+            offset += sql[t.start..t.end].encode_utf16().count() as u32;
+            SqlToken { kind: t.kind, start, end: offset, terminated: t.terminated }
+        })
+        .collect()
+}
+
 /// The statements of a script, without their semicolons. Parts holding only comments are dropped.
 #[uniffi::export]
 pub fn split_statements(sql: String) -> Vec<Statement> {
     let tokens = tokenize(&sql);
-    let is_separator = |t: &Token| t.kind == Kind::Symbol && &sql[t.start..t.end] == ";";
+    let is_separator = |t: &Token| t.kind == TokenKind::Symbol && &sql[t.start..t.end] == ";";
     let utf16 = |i: usize| sql[..i].encode_utf16().count() as u32;
     tokens
         .split(is_separator)
-        .filter(|part| part.iter().any(|t| !matches!(t.kind, Kind::Space | Kind::Comment)))
+        .filter(|part| part.iter().any(|t| !matches!(t.kind, TokenKind::Space | TokenKind::Comment)))
         .filter_map(|part| {
-            let mut kept = part.iter().skip_while(|t| t.kind == Kind::Space);
+            let mut kept = part.iter().skip_while(|t| t.kind == TokenKind::Space);
             let first = kept.next()?;
-            let last = part.iter().rev().find(|t| t.kind != Kind::Space)?;
+            let last = part.iter().rev().find(|t| t.kind != TokenKind::Space)?;
             Some(Statement {
                 text: sql[first.start..last.end].to_string(),
                 start: utf16(first.start),
@@ -119,10 +142,10 @@ pub fn split_statements(sql: String) -> Vec<Statement> {
 }
 
 /// The words and quoted names of a statement, without comments and spacing.
-fn meaningful(sql: &str) -> Vec<(Kind, &str)> {
+fn meaningful(sql: &str) -> Vec<(TokenKind, &str)> {
     tokenize(sql)
         .into_iter()
-        .filter(|t| !matches!(t.kind, Kind::Space | Kind::Comment))
+        .filter(|t| !matches!(t.kind, TokenKind::Space | TokenKind::Comment))
         .map(|t| (t.kind, &sql[t.start..t.end]))
         .collect()
 }
@@ -132,7 +155,7 @@ fn meaningful(sql: &str) -> Vec<(Kind, &str)> {
 pub(crate) fn holds_transaction(sql: &str) -> bool {
     let tokens = meaningful(sql);
     let words: Vec<String> =
-        tokens.iter().filter(|t| t.0 == Kind::Word).map(|t| t.1.to_ascii_uppercase()).collect();
+        tokens.iter().filter(|t| t.0 == TokenKind::Word).map(|t| t.1.to_ascii_uppercase()).collect();
     match words.first().map(String::as_str) {
         Some("BEGIN" | "LOCK" | "XA" | "SAVEPOINT") => true,
         Some("START") => words.get(1).is_some_and(|w| w == "TRANSACTION"),
@@ -145,9 +168,9 @@ pub(crate) fn holds_transaction(sql: &str) -> bool {
 #[uniffi::export]
 pub fn used_database(sql: String) -> Option<String> {
     match meaningful(&sql)[..] {
-        [(Kind::Word, verb), (kind, name), ..] if verb.eq_ignore_ascii_case("use") => match kind {
-            Kind::Word => Some(name.to_string()),
-            Kind::Quoted if name.len() > 1 && name.starts_with('`') => {
+        [(TokenKind::Word, verb), (kind, name), ..] if verb.eq_ignore_ascii_case("use") => match kind {
+            TokenKind::Word => Some(name.to_string()),
+            TokenKind::Quoted if name.len() > 1 && name.starts_with('`') => {
                 Some(name[1..name.len() - 1].replace("``", "`"))
             }
             _ => None,
@@ -170,12 +193,12 @@ pub fn classify(sql: String) -> StatementKind {
         return StatementKind::Write;
     }
     let tokens = tokenize(&sql);
-    if tokens.iter().any(|t| !t.terminated || t.kind == Kind::Executable) {
+    if tokens.iter().any(|t| !t.terminated || t.kind == TokenKind::Executable) {
         return StatementKind::Write;
     }
     let words: Vec<String> = tokens
         .iter()
-        .filter(|t| t.kind == Kind::Word)
+        .filter(|t| t.kind == TokenKind::Word)
         .map(|t| sql[t.start..t.end].to_ascii_uppercase())
         .collect();
     let has = |any: &[&str]| words.iter().any(|w| any.contains(&w.as_str()));
@@ -195,14 +218,14 @@ pub fn classify(sql: String) -> StatementKind {
 #[uniffi::export]
 pub fn sets_password(sql: String) -> bool {
     let writes = classify(sql.clone()) == StatementKind::Write;
-    let tokens: Vec<(Kind, String)> =
+    let tokens: Vec<(TokenKind, String)> =
         meaningful(&sql).into_iter().map(|(kind, text)| (kind, text.to_ascii_uppercase())).collect();
     tokens.iter().enumerate().any(|(i, (kind, text))| {
-        let name = *kind == Kind::Word || (*kind == Kind::Quoted && text.starts_with('`'));
+        let name = *kind == TokenKind::Word || (*kind == TokenKind::Quoted && text.starts_with('`'));
         let password = text.contains("PASSWORD");
         let secret = password || text.contains("IDENTIFIED");
         match kind {
-            Kind::Executable => secret,
+            TokenKind::Executable => secret,
             _ if !name => false,
             _ => (writes && secret) || (password && tokens.get(i + 1).is_some_and(|next| next.1 == "(")),
         }
@@ -256,6 +279,12 @@ mod tests {
         for sql in ["SELECT password FROM users", "SELECT 'identified by'", "DELETE FROM t -- password"] {
             assert!(!sets_password(sql.into()), "{sql}");
         }
+    }
+
+    #[test]
+    fn tokens_count_in_utf16() {
+        let tokens: Vec<_> = sql_tokens("'🎋' x".into()).into_iter().map(|t| (t.kind, t.start, t.end)).collect();
+        assert_eq!(tokens, [(TokenKind::Quoted, 0, 4), (TokenKind::Space, 4, 5), (TokenKind::Word, 5, 6)]);
     }
 
     #[test]
