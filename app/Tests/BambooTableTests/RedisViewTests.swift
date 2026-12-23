@@ -68,3 +68,14 @@ private struct StubRedis: RedisService {
     #expect(text.contains("No queue found"))
     #expect(text.contains("bull"))
 }
+
+@Test @MainActor func aSelectedKeyShowsItsTypeExpiryAndValue() async throws {
+    let session = await connected()
+    session.side = .keys
+    await session.scanKeys()
+    await session.select(key: Data("cache:greeting".utf8))
+    let text = try drawn(session)
+    for expected in ["cache", "string", "no expiry", "hello there"] {
+        #expect(text.contains(expected), "\(expected) in:\n\(text)")
+    }
+}
