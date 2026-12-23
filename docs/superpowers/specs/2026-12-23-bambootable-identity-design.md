@@ -27,8 +27,8 @@ The app works but looks like stock macOS controls with a 🎋 emoji. It needs it
 - Group names in spaced capitals. The selected tab has an outline in the group colour.
 - Structure / Content / Query: a rounded segmented control with the selection filled in the group colour.
 - Grid: small capital column headers with a node-like tick between columns. The selected row is tinted with the group colour; edited cells stay amber.
-- Connection sheet, group settings, quick jump, review sheet and alerts use the same colours and controls. Inputs in sheets must stand out clearly: their own fill and a visible border (dark `#0C0D10` / `#4A515C`, light `#FFFFFF` / `#B9B4A4`).
-- Connection sheet: the engine is chosen with four chips of equal size, each with a same-size badge. Only engines the app supports can be picked.
+- Connection sheet, group settings, quick jump and review sheet use the same colours and controls. Inputs in sheets must stand out clearly: their own fill and a visible border (dark `#0C0D10` / `#4A515C`, light `#FFFFFF` / `#B9B4A4`).
+- Connection sheet: the engine is chosen with four chips of equal size, each with a same-size badge.
 
 **Empty states**
 
@@ -58,7 +58,7 @@ Shoot green `#B6F23C` joins the group colour choices and is the default for new 
 - The app icon is the dark variant, fitted to the macOS icon grid with its usual margin.
 - Exact spacing, corner radii and painting opacity, starting from the mockup values (about 15%).
 - The per-group "warning banner" option stays as it is.
-- The welcome screen names only the engines that work today.
+- System alerts and confirmation dialogs stay native.
 
 ## Checking it
 
