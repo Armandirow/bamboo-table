@@ -34,10 +34,10 @@ struct ConnectionSheet: View {
                 HStack {
                     Button("Test connection") { test() }
                         .buttonStyle(.bambooPlain)
-                        .disabled(testing || draft.portValue == nil || (draft.usesTunnel && draft.engine != .mariadb) || draft.connection() == nil)
+                        .disabled(testing || draft.portValue == nil || (draft.usesTunnel && !logsIn(draft.engine)) || draft.connection() == nil)
                     if testing { ProgressView().controlSize(.small) }
-                    if draft.usesTunnel && draft.engine != .mariadb {
-                        Text("Tunnel testing works for MariaDB only so far").font(.callout).foregroundStyle(.secondary)
+                    if draft.usesTunnel && !logsIn(draft.engine) {
+                        Text("Tunnel testing works for MariaDB and Redis only so far").font(.callout).foregroundStyle(.secondary)
                     } else if let testResult {
                         Text(testResult).font(.callout).lineLimit(2)
                     }
@@ -94,7 +94,17 @@ struct ConnectionSheet: View {
         if !isNew {
             FormRow("") { Toggle("Remove saved password", isOn: $removePassword).toggleStyle(.switch) }
         }
-        FormRow("Database") { TextField("Default database", text: $draft.database, prompt: Text("")).bambooInput() }
+        FormRow("Database") {
+            TextField("Default database", text: $draft.database,
+                      prompt: Text(draft.engine == .redis ? "0" : "").foregroundStyle(.secondary))
+                .bambooInput()
+        }
+        if draft.engine == .redis {
+            FormRow("Queue prefix") {
+                TextField("Queue prefix", text: $draft.queuePrefix, prompt: Text("bull").foregroundStyle(.secondary))
+                    .bambooInput()
+            }
+        }
         FormRow("TLS") {
             Toggle("Use TLS", isOn: Binding(get: { draft.usesTLS }, set: { draft.setTLS($0) }))
                 .toggleStyle(.switch).labelsHidden()
@@ -109,7 +119,9 @@ struct ConnectionSheet: View {
         }
     }
 
-    /// MariaDB logs in, through the tunnel if any; other engines only check the port.
+    private func logsIn(_ engine: Engine) -> Bool { engine == .mariadb || engine == .redis }
+
+    /// MariaDB and Redis log in, through the tunnel if any; other engines only check the port.
     private func test() {
         guard let connection = draft.connection() else { return }
         let tested = (draft, password)
@@ -118,7 +130,7 @@ struct ConnectionSheet: View {
         testing = true
         testResult = nil
         Task {
-            let result = connection.engine == .mariadb
+            let result = logsIn(connection.engine)
                 ? await model.testLogin(connection, password: secret)
                 : await reachability(connection)
             testing = false

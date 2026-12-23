@@ -1,0 +1,5 @@
+{
+  "name": "bambootable-bullseed",
+  "private": true,
+  "dependencies": { "bull": "4.16.5", "bullmq": "6.9.0", "bullmq5": "npm:bullmq@5.81.6" }
+}

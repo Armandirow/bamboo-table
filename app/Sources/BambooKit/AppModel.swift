@@ -18,16 +18,19 @@ public final class AppModel {
     @ObservationIgnored private var canSave = true
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
     @ObservationIgnored let maria: MariaConnector
+    @ObservationIgnored let redis: RedisConnector
     /// Live connections by tab, each with the settings it was opened from.
-    @ObservationIgnored private var sessions: [UUID: (connection: Connection, session: TabSession)] = [:]
+    @ObservationIgnored private var sessions: [UUID: (connection: Connection, session: any LiveSession)] = [:]
     @ObservationIgnored private var closing: [Task<Void, Never>] = []
     /// Bumped when a session is dropped for a reason the workspace does not show.
     private var sessionGeneration = 0
 
-    public init(store: WorkspaceStore, secrets: SecretStore, maria: @escaping MariaConnector = RustMaria.connect) {
+    public init(store: WorkspaceStore, secrets: SecretStore, maria: @escaping MariaConnector = RustMaria.connect,
+                redis: @escaping RedisConnector = RustRedis.connect) {
         self.store = store
         self.secrets = secrets
         self.maria = maria
+        self.redis = redis
         libraryStore = QueryLibraryStore(beside: store.url)
         let loaded = libraryStore.load()
         library = loaded.library
@@ -143,7 +146,7 @@ public final class AppModel {
         guard let tab = workspace.tabs.first(where: { $0.id == tabID }),
               let connection = workspace.connection(tab.connectionID), connection.engine == .mariadb
         else { return nil }
-        if let existing = sessions[tabID] { return existing.session }
+        if let existing = sessions[tabID] { return existing.session as? TabSession }
 
         let config = mariaConfig(connection, password: storedPassword(connection.id))
         let groupID = connection.groupID
@@ -164,11 +167,28 @@ public final class AppModel {
         return session
     }
 
+    /// The same for a Redis tab. Nil for other engines.
+    public func redisSession(for tabID: UUID) -> RedisTabSession? {
+        _ = sessionGeneration
+        guard let tab = workspace.tabs.first(where: { $0.id == tabID }),
+              let connection = workspace.connection(tab.connectionID), connection.engine == .redis
+        else { return nil }
+        if let existing = sessions[tabID] { return existing.session as? RedisTabSession }
+
+        let session = RedisTabSession(config: redisConfig(connection, password: storedPassword(connection.id)),
+                                      prefix: connection.queuePrefix ?? "bull", connector: redis)
+        sessions[tabID] = (connection, session)
+        return session
+    }
+
     /// Logs in once to try the settings.
     public func testLogin(_ connection: Connection, password: String?) async -> String {
         do {
-            let service = try await maria(mariaConfig(connection, password: password))
-            await service.close()
+            if connection.engine == .redis {
+                await (try await redis(redisConfig(connection, password: password))).close()
+            } else {
+                await (try await maria(mariaConfig(connection, password: password))).close()
+            }
             return "Connected"
         } catch {
             return message(of: error)
@@ -207,14 +227,14 @@ public final class AppModel {
         }
     }
 
-    private func drop(where stale: ((connection: Connection, session: TabSession)) -> Bool) {
+    private func drop(where stale: ((connection: Connection, session: any LiveSession)) -> Bool) {
         for (tab, entry) in sessions where stale(entry) {
             sessions[tab] = nil
             close(entry.session)
         }
     }
 
-    private func close(_ session: TabSession) {
+    private func close(_ session: any LiveSession) {
         closing.append(Task { await session.close() })
     }
 

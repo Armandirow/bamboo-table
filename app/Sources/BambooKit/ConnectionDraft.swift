@@ -10,6 +10,7 @@ public struct ConnectionDraft: Equatable, Sendable {
     public var port = String(Engine.mariadb.defaultPort(tls: false))
     public var user = ""
     public var database = ""
+    public var queuePrefix = ""
     public private(set) var usesTLS = false
     public var usesTunnel = false
     public var tunnelHost = ""
@@ -30,6 +31,7 @@ public struct ConnectionDraft: Equatable, Sendable {
         port = String(existing.port)
         user = existing.user ?? ""
         database = existing.database ?? ""
+        queuePrefix = existing.queuePrefix ?? ""
         usesTLS = existing.usesTLS
         usesTunnel = existing.tunnel != nil
         tunnelHost = existing.tunnel?.host ?? ""
@@ -58,6 +60,9 @@ public struct ConnectionDraft: Equatable, Sendable {
         if trimmed(name).isEmpty { errors.append("Name is required.") }
         if trimmed(host).isEmpty { errors.append("Host is required.") }
         if Self.portNumber(port) == nil { errors.append("Port must be between 1 and 65535.") }
+        if engine == .redis, !trimmed(database).isEmpty, UInt32(trimmed(database)) == nil {
+            errors.append("Database must be a number.")
+        }
         if usesTunnel {
             if trimmed(tunnelHost).isEmpty { errors.append("SSH host is required.") }
             if !trimmed(tunnelPort).isEmpty, Self.portNumber(tunnelPort) == nil {
@@ -76,7 +81,7 @@ public struct ConnectionDraft: Equatable, Sendable {
             : nil
         return Connection(id: id, groupID: groupID, name: trimmed(name), engine: engine, host: trimmed(host),
                           port: port, user: optional(user), database: optional(database), usesTLS: usesTLS,
-                          tunnel: tunnel)
+                          tunnel: tunnel, queuePrefix: engine == .redis ? optional(queuePrefix) : nil)
     }
 
     private static func portNumber(_ text: String) -> Int? {
