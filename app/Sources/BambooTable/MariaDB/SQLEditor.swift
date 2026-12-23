@@ -170,21 +170,13 @@ final class CodeTextView: NSTextView {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // By character, for keyboards that are not QWERTY.
-        if window?.firstResponder === self, event.modifierFlags.contains(.command) {
-            if event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
-               event.charactersIgnoringModifiers?.lowercased() == "i" {
-                coordinator?.offer(in: self, forced: true)
-                return true
-            }
-            // Running, bookmarking or jumping away leaves the list behind.
-            coordinator?.popup.close()
+        if window?.firstResponder === self,
+           event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+           event.charactersIgnoringModifiers?.lowercased() == "i" {
+            coordinator?.offer(in: self, forced: true)
+            return true
         }
         return super.performKeyEquivalent(with: event)
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        coordinator?.popup.close()
-        super.mouseDown(with: event)
     }
 
     override func resignFirstResponder() -> Bool {

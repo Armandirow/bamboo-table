@@ -54,3 +54,20 @@ private func offer(_ marked: String, forced: Bool = false) -> [String] {
     let sql = "SELECT la FROM status"
     #expect(completion(sql: sql, cursor: 9, schema: schema)?.items.first?.label == "label")
 }
+
+@Test func anAliasIsNotTakenForAFunction() {
+    #expect(offer("SELECT * FROM customers cu|").isEmpty)
+    #expect(offer("SELECT * FROM customers AS cu|").isEmpty)
+    #expect(offer("SELECT id AS cu|").isEmpty)
+    #expect(offer("SELECT * FROM customers wh|") == ["where"])
+    #expect(offer("SELECT * FROM customers, orders wh|") == ["where"])
+    #expect(!offer("SELECT * FROM customers cu|", forced: true).isEmpty)
+}
+
+@Test func askingInsideAWordReplacesAllOfIt() {
+    #expect(offer("SELECT * FROM cu|stomers").isEmpty)
+    let sql = "SELECT c.email FROM customers c"
+    let found = completion(sql: sql, cursor: 11, schema: schema, forced: true)
+    #expect(found?.items.map(\.label) == ["email"])
+    #expect(found?.range == NSRange(location: 9, length: 5))
+}

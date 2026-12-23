@@ -6,7 +6,7 @@ import Testing
 @Test func appendedQueryStaysItsOwnStatement() {
     #expect(appendedQuery("SELECT 2", to: "").addition == "SELECT 2")
     #expect(appendedQuery("SELECT 2", to: "SELECT 1;").addition == "\n\nSELECT 2")
-    for text in ["SELECT 1", "SELECT 1 -- note", "SELECT '🎋'"] {
+    for text in ["SELECT 1", "SELECT 1 -- note", "SELECT '🎋'", "SELECT 1\n-- old: SELECT 0;", "SELECT 1 -- a;"] {
         let (addition, selection) = appendedQuery("SELECT 2", to: text)
         let whole = text + addition
         #expect(splitStatements(sql: whole).map(\.text).last == "SELECT 2")

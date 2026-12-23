@@ -81,3 +81,22 @@ import Testing
     let space = storage.attribute(.foregroundColor, at: 6, effectiveRange: nil) as? NSColor
     #expect(first != space)
 }
+
+/// Shortcuts of buttons never reach the editor, and clicking them leaves it focused.
+@Test @MainActor func shortcutsAndClicksElsewhereCloseTheList() throws {
+    let editor = Harness()
+    editor.type("SELECT * FROM cust")
+    let run = try #require(NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: editor.window.windowNumber,
+        context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+    NSApplication.shared.sendEvent(run)
+    #expect(editor.offered.isEmpty)
+
+    editor.type("\nSELECT * FROM cust")
+    #expect(editor.offered == ["customers"])
+    let click = try #require(NSEvent.mouseEvent(
+        with: .leftMouseDown, location: NSPoint(x: 1, y: 1), modifierFlags: [], timestamp: 0,
+        windowNumber: editor.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    NSApplication.shared.sendEvent(click)
+    #expect(editor.offered.isEmpty)
+}

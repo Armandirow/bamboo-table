@@ -11,12 +11,13 @@ final class CompletionPopup: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private var range = NSRange()
     private var theme = Theme(dark: true, accentHex: nil)
     private var accept: () -> Void = {}
+    private var monitor: Any?
     private let table = NSTableView()
     private lazy var panel = makePanel()
 
     var isOpen: Bool { !items.isEmpty }
     /// Where the cursor was when the list was made.
-    var caret: NSRange { NSRange(location: NSMaxRange(range), length: 0) }
+    private(set) var caret = NSRange()
 
     var chosen: (CompletionItem, NSRange)? {
         let row = table.selectedRow
@@ -26,6 +27,8 @@ final class CompletionPopup: NSObject, NSTableViewDataSource, NSTableViewDelegat
     func show(_ completion: Completion, in view: NSTextView, theme: Theme, accept: @escaping () -> Void) {
         items = completion.items
         range = completion.range
+        caret = view.selectedRange()
+        watch()
         self.theme = theme
         self.accept = accept
         let window = view.window
@@ -53,9 +56,26 @@ final class CompletionPopup: NSObject, NSTableViewDataSource, NSTableViewDelegat
     func close() {
         guard isOpen else { return }
         items = []
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
         table.reloadData()
         panel.parent?.removeChildWindow(panel)
         panel.orderOut(nil)
+    }
+
+    /// A button's shortcut or a click elsewhere runs its action without the editor hearing
+    /// of it, so both are watched for while the list is open.
+    private func watch() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) {
+            [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, event.type != .keyDown || event.modifierFlags.contains(.command),
+                      event.window !== self.panel else { return }
+                self.close()
+            }
+            return event
+        }
     }
 
     func move(_ step: Int) {
