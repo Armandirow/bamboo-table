@@ -61,7 +61,8 @@ pub(crate) fn secret_headers(headers: &[(&'static str, &str)]) -> Result<HeaderM
     headers
         .iter()
         .map(|(name, value)| {
-            let mut value = HeaderValue::from_str(value)
+            // Bytes, so that a password with accents is sent as it is.
+            let mut value = HeaderValue::from_bytes(value.as_bytes())
                 .map_err(|_| CoreError::InvalidInput { message: "The user or password is not valid".into() })?;
             value.set_sensitive(true);
             Ok((reqwest::header::HeaderName::from_static(name), value))

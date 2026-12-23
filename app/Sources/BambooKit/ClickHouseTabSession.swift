@@ -153,18 +153,16 @@ public final class ClickHouseTabSession: LiveSession {
         table = name
         if view == .query { view = .data }
         (preview, columns, page, sortColumn, sortDescending, hasMore) = (nil, [], 0, nil, false, false)
-        await loadPreview(page: 0)
+        await loadPreview(page: 0, sort: nil, descending: false)
         await loadColumns()
     }
 
     public func sort(by column: String) async {
-        sortDescending = sortColumn == column && !sortDescending
-        sortColumn = column
-        await loadPreview(page: 0)
+        await loadPreview(page: 0, sort: column, descending: sortColumn == column && !sortDescending)
     }
 
     public func show(page wanted: Int) async {
-        await loadPreview(page: max(wanted, 0))
+        await loadPreview(page: max(wanted, 0), sort: sortColumn, descending: sortDescending)
     }
 
     private func loadColumns() async {
@@ -176,18 +174,23 @@ public final class ClickHouseTabSession: LiveSession {
         if let found, asked == table { columns = found }
     }
 
-    private func cancelPreview() {
+    public func cancelPreview() {
         previewAsked += 1
         isLoading = false
         if let previewID { service?.cancel(id: previewID) }
         previewID = nil
     }
 
-    private func loadPreview(page wanted: Int) async {
+    /// The page and sort shown change only once their rows have come.
+    private func loadPreview(page wanted: Int, sort: String?, descending: Bool) async {
         cancelPreview()
         guard let selected else { return }
         var sql = "SELECT * FROM \(quoted(selected.database)).\(quoted(selected.name))"
-        if let sortColumn { sql += " ORDER BY \(quoted(sortColumn))\(sortDescending ? " DESC" : "")" }
+        if let sort {
+            sql += " ORDER BY \(quoted(sort))\(descending ? " DESC" : "")"
+            // Without a last word on ties, rows repeat and go missing from page to page.
+            if selected.engine.contains("MergeTree") { sql += ", _part, _part_offset" }
+        }
         // One row more than shown says whether there is a next page.
         sql += " LIMIT \(Self.rowsPerPage + 1) OFFSET \(wanted * Self.rowsPerPage)"
         let (asked, id) = (previewAsked, UUID().uuidString)
@@ -199,6 +202,8 @@ public final class ClickHouseTabSession: LiveSession {
         }
         guard asked == previewAsked else { return }
         (isLoading, previewID) = (false, nil)
+        guard found != nil else { return }
+        (sortColumn, sortDescending) = (sort, descending)
         hasMore = (found?.rows.count ?? 0) > Self.rowsPerPage
         if hasMore { found?.rows.removeLast() }
         (preview, page) = (found, wanted)
@@ -242,7 +247,7 @@ public final class ClickHouseTabSession: LiveSession {
     public func refresh() async {
         errorMessage = nil
         await loadSchema()
-        await loadPreview(page: page)
+        await loadPreview(page: page, sort: sortColumn, descending: sortDescending)
         await loadColumns()
     }
 }

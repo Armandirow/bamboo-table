@@ -8,7 +8,7 @@ Browse ClickHouse tables and query them, with the rows easy to copy, like the ot
 
 ## Decisions
 
-- **Read only.** Only statements starting SELECT, WITH, SHOW, DESCRIBE, DESC, EXPLAIN or EXISTS are sent, and each carries `readonly=1`. Both are needed: tried on 26.8, `readonly` alone lets an administrator run SYSTEM, KILL and BACKUP. The strictest value also blocks `url()` and file access, at the price of no SETTINGS clause in queries. The original design's "confirm and run a write" is dropped.
+- **Read only.** Only statements starting SELECT, WITH, SHOW, DESCRIBE, DESC, EXPLAIN or EXISTS are sent, and each carries `readonly=1`. Both are needed: tried on 26.8, `readonly` alone lets an administrator run SYSTEM, KILL and BACKUP. The strictest value also blocks `url()` and file access, at the price of no SETTINGS clause in queries. The word `parallel` is refused anywhere, as `PARALLEL WITH` runs a second statement. An account whose profile says `readonly=2` cannot be tightened and keeps its own rights, `url()` included. The original design's "confirm and run a write" is dropped.
 - **Left:** tables with engine, row count and size; a filter; bookmarks and history.
 - **Data:** 100 rows a page, sort by clicking a column. **Columns:** names, types, sorting key.
 - **Query:** the MariaDB editor (colouring, completion, ⌘↩, ⌘D), the same grid with copy for chat, JSON and CSV, rows read and bytes read, Cancel.

@@ -83,7 +83,7 @@ private func calls(_ fake: FakeClickHouse) -> [String] { fake.calls.withLock { $
     await session.sort(by: "i`d\\")
     await session.sort(by: "i`d\\")
     await session.show(page: 1)
-    #expect(calls(fake).contains("SELECT * FROM `default`.`events` ORDER BY `i\\`d\\\\` DESC LIMIT 101 OFFSET 100"))
+    #expect(calls(fake).contains("SELECT * FROM `default`.`events` ORDER BY `i\\`d\\\\` DESC, _part, _part_offset LIMIT 101 OFFSET 100"))
     fake.previewRows.withLock { $0 = 7 }
     await session.show(page: 2)
     #expect(session.preview?.rows.count == 7 && !session.hasNextPage)
@@ -164,4 +164,44 @@ private func calls(_ fake: FakeClickHouse) -> [String] { fake.calls.withLock { $
     let json = copyText(.json, columns: columns,
                         rows: [["1", "2.5", "3"].map { .text(value: $0, truncated: false) }])
     #expect(json.text.contains("\"c0\": 1, \"c1\": 2.5, \"c2\": \"3\""), "\(json.text)")
+}
+
+@Test @MainActor func clickHouseSortsMergeTreePagesWithoutTies() async {
+    let fake = FakeClickHouse()
+    let session = await connected(fake)
+    await session.select(table: "events")
+    await session.sort(by: "id")
+    #expect(calls(fake).contains("SELECT * FROM `default`.`events` ORDER BY `id`, _part, _part_offset LIMIT 101 OFFSET 0"))
+}
+
+@Test @MainActor func clickHouseKeepsTheRowsWhenASortFails() async {
+    let fake = FakeClickHouse()
+    let session = await connected(fake)
+    await session.select(table: "events")
+    fake.failure.withLock { $0 = .Database(message: "Memory limit exceeded") }
+    await session.sort(by: "id")
+    #expect(session.errorMessage == "Memory limit exceeded")
+    #expect(session.preview?.rows.count == 100 && session.sortColumn == nil && session.hasNextPage)
+}
+
+@Test @MainActor func clickHouseCancelsASlowPreview() async {
+    let fake = FakeClickHouse()
+    let session = await connected(fake)
+    await session.select(table: "events")
+    let (stream, open) = AsyncStream.makeStream(of: Void.self)
+    let (arrived, arrive) = AsyncStream.makeStream(of: Void.self)
+    fake.hook.withLock {
+        $0 = { call in
+            guard call.contains("ORDER BY") else { return }
+            arrive.yield()
+            for await _ in stream { break }
+        }
+    }
+    let slow = Task { await session.sort(by: "id") }
+    for await _ in arrived { break }
+    session.cancelPreview()
+    #expect(!session.isLoading && fake.cancelled.withLock { !$0.isEmpty })
+    open.yield()
+    await slow.value
+    #expect(session.sortColumn == nil && session.preview?.rows.count == 100)
 }

@@ -20,16 +20,11 @@ const ANSWER: usize = 20 * 1_048_576;
 const ROWS: usize = 10_000;
 /// Characters of one value.
 const CELL: usize = 65_536;
-/// Given with every statement, unless the account is already held to reading.
-const LIMITS: [(&str, &str); 6] = [
-    ("readonly", "1"),
-    // So that giving up on an answer stops the work.
-    ("cancel_http_readonly_queries_on_client_close", "1"),
-    ("max_execution_time", "300"),
-    ("max_result_rows", "10001"),
-    ("result_overflow_mode", "break"),
-    ("output_format_json_quote_64bit_integers", "1"),
-];
+/// Seconds and rows a statement is held to, unless the account's own limits are tighter.
+const SECONDS: u64 = 300;
+const RESULT_ROWS: u64 = 10_001;
+/// The server refuses two statements running under one id, whichever session sends them.
+static IDS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, uniffi::Record)]
 pub struct ClickHouseConfig {
@@ -76,11 +71,10 @@ pub struct ClickHouseSession {
     client: Client,
     route: Route,
     database: String,
-    /// Empty when the account's own profile already refuses writes and any setting.
-    limits: &'static [(&'static str, &'static str)],
+    /// Given with every statement. Empty when the account's profile refuses writes and any setting.
+    settings: Vec<(&'static str, String)>,
     version: String,
     running: Mutex<HashMap<String, Arc<Notify>>>,
-    ids: AtomicU64,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -100,28 +94,11 @@ impl ClickHouseSession {
             client: builder.build().map_err(|e| database(e.to_string()))?,
             route,
             database: config.database.filter(|d| !d.is_empty()).unwrap_or_else(|| "default".into()),
-            limits: &LIMITS,
+            settings: Vec::new(),
             version: String::new(),
             running: Mutex::default(),
-            ids: AtomicU64::new(0),
         };
-        let hello = "SELECT version(), getSetting('readonly')";
-        let answer = match session.send(hello, &[], None).await {
-            Err(CoreError::Database { message }) if message.contains("(READONLY)") => {
-                session.limits = &[];
-                session.send(hello, &[], None).await?
-            }
-            other => other?,
-        };
-        let first = |column: usize| match answer.rows.first().and_then(|row| row.get(column)) {
-            Some(Cell::Text { value, .. }) => value.clone(),
-            _ => String::new(),
-        };
-        // Never go on if the server would let a statement write.
-        if first(1) == "0" {
-            return Err(database("The server did not accept read-only mode".into()));
-        }
-        session.version = first(0);
+        session.restrict().await?;
         Ok(Arc::new(session))
     }
 
@@ -166,10 +143,16 @@ impl ClickHouseSession {
             });
         }
         let stop = self.stop(&id);
+        // The server wants ids of its own never to repeat while running.
+        let unique = format!("{id}-{}", IDS.fetch_add(1, Ordering::Relaxed));
         let answer = tokio::select! {
-            answer = self.send(&sql, &[], Some(&id)) => answer,
-            // Dropping the request closes the connection, and the server stops.
-            _ = stop.notified() => Err(database("Cancelled".into())),
+            answer = self.send(&sql, &[], Some(&unique)) => answer,
+            _ = stop.notified() => {
+                // Closing the connection does not stop it for every account.
+                let kill = "KILL QUERY WHERE query_id = {id:String} ASYNC";
+                let _ = self.send(kill, &[("param_id", &unique)], None).await;
+                Err(database("Cancelled".into()))
+            }
         };
         self.running.lock().unwrap().remove(&id);
         answer
@@ -182,18 +165,70 @@ impl ClickHouseSession {
 }
 
 impl ClickHouseSession {
+    /// Finds the server's version and the settings that keep this account to reading, within limits.
+    async fn restrict(&mut self) -> Result<(), CoreError> {
+        let hello = "SELECT version(), getSetting('readonly'), getSetting('max_execution_time'), \
+                     getSetting('max_result_rows')";
+        let answer = self.send(hello, &[], None).await?;
+        let found = |answer: &ChAnswer, column| answer.rows.first().map_or_else(String::new, |row| text(row, column));
+        self.version = found(&answer, 0);
+        let readonly = found(&answer, 1);
+        // At 1 no setting can be changed.
+        if readonly == "1" {
+            return Ok(());
+        }
+        let looser = |column, limit: u64| {
+            let current: f64 = found(&answer, column).parse().unwrap_or(0.0);
+            current == 0.0 || current > limit as f64
+        };
+        let mut settings = vec![
+            // So that giving up on an answer stops the work.
+            ("cancel_http_readonly_queries_on_client_close", "1".to_string()),
+            ("result_overflow_mode", "break".into()),
+            ("output_format_json_quote_64bit_integers", "1".into()),
+            ("output_format_json_quote_denormals", "1".into()),
+        ];
+        if looser(2, SECONDS) {
+            settings.push(("max_execution_time", SECONDS.to_string()));
+        }
+        if looser(3, RESULT_ROWS) {
+            settings.push(("max_result_rows", RESULT_ROWS.to_string()));
+        }
+        // At 2 it cannot be tightened, and the account's own rules hold.
+        if readonly == "0" {
+            settings.push(("readonly", "1".into()));
+        }
+        self.settings = settings;
+        let answer = loop {
+            match self.send(hello, &[], None).await {
+                // The profile forbids changing one of them: do without it, never without `readonly`.
+                Err(CoreError::Database { message })
+                    if message.contains("(READONLY)") || message.contains("(SETTING_CONSTRAINT_VIOLATION)") =>
+                {
+                    let refused = self.settings.iter().position(|(name, _)| *name != "readonly" && message.contains(name));
+                    let Some(refused) = refused else { return Err(database(message)) };
+                    self.settings.remove(refused);
+                }
+                other => break other?,
+            }
+        };
+        // Never go on if the server would let a statement write.
+        if found(&answer, 1) == "0" {
+            return Err(database("The server did not accept read-only mode".into()));
+        }
+        Ok(())
+    }
+
     fn stop(&self, id: &str) -> Arc<Notify> {
         self.running.lock().unwrap().entry(id.to_string()).or_default().clone()
     }
 
     async fn send(&self, sql: &str, extra: &[(&str, &str)], id: Option<&str>) -> Result<ChAnswer, CoreError> {
         let mut parameters = vec![("database", self.database.as_str()), ("default_format", "JSONCompact")];
-        parameters.extend_from_slice(self.limits);
+        parameters.extend(self.settings.iter().map(|(name, value)| (*name, value.as_str())));
         parameters.extend_from_slice(extra);
-        // The server wants ids of its own never to repeat while running.
-        let unique = id.map(|id| format!("{id}-{}", self.ids.fetch_add(1, Ordering::Relaxed)));
-        if let Some(unique) = &unique {
-            parameters.push(("query_id", unique));
+        if let Some(id) = id {
+            parameters.push(("query_id", id));
         }
         let url = reqwest::Url::parse_with_params(&format!("{}/", self.route.base), &parameters)
             .map_err(|e| database(e.to_string()))?;
@@ -208,16 +243,38 @@ impl ClickHouseSession {
                 _ => database(message),
             });
         }
-        if cut {
-            return Err(database("The answer is over 20 MB. Ask for fewer rows or columns.".into()));
+        if !cut {
+            return answer(&bytes);
         }
-        answer(&bytes)
+        let too_long = || database("The answer is over 20 MB. Ask for fewer rows or columns.".into());
+        let mut answer = answer(&whole_rows(bytes).ok_or_else(too_long)?)?;
+        if answer.rows.is_empty() || answer.columns.first().is_some_and(|c| c.name == "output") {
+            return Err(too_long());
+        }
+        answer.capped = true;
+        Ok(answer)
     }
+}
+
+/// A `JSONCompact` answer cut short, closed after its last whole row. Each row is on a line of its own.
+fn whole_rows(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
+    bytes.truncate(bytes.iter().rposition(|b| *b == b'\n')?);
+    if bytes.last() == Some(&b',') {
+        bytes.pop();
+    }
+    bytes.extend_from_slice(b"\n]}");
+    Some(bytes)
 }
 
 fn answer(bytes: &[u8]) -> Result<ChAnswer, CoreError> {
     let parsed: Option<Value> = serde_json::from_slice(bytes).ok();
-    let Some(parsed) = parsed.as_ref().filter(|p| p["meta"].is_array()) else {
+    // Other JSON formats also have `meta`, with rows of another shape.
+    let compact = |p: &&Value| {
+        let width = p["meta"].as_array().map(Vec::len);
+        let mut rows = p["data"].as_array().into_iter().flatten();
+        width.is_some() && rows.all(|row| row.as_array().map(Vec::len) == width)
+    };
+    let Some(parsed) = parsed.as_ref().filter(compact) else {
         let text = String::from_utf8_lossy(bytes);
         // A failure after the answer has begun comes inside it.
         if let Some(at) = text.find("Code: ").filter(|at| text[*at..].contains("DB::Exception")) {

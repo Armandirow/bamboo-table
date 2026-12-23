@@ -91,11 +91,13 @@ struct ClickHouseQueryView: View {
     @ViewBuilder private var summary: some View {
         if let result = session.queryResult {
             let read = ByteCountFormatter.string(fromByteCount: Int64(clamping: result.bytesRead), countStyle: .binary)
-            Text("\(result.rows.count) rows · \(result.elapsedMs) ms · read \(result.rowsRead.formatted()) rows, \(read)")
+            // An answer cut short carries no statistics.
+            Text(result.rowsRead == 0 ? "\(result.rows.count) rows"
+                 : "\(result.rows.count) rows · \(result.elapsedMs) ms · read \(result.rowsRead.formatted()) rows, \(read)")
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             if result.capped {
-                Label("First 10,000 rows only", systemImage: "scissors").foregroundStyle(.orange)
+                Label("First \(result.rows.count.formatted()) rows only", systemImage: "scissors").foregroundStyle(.orange)
             }
         }
     }

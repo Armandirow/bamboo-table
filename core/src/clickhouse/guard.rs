@@ -18,7 +18,18 @@ pub fn reads(sql: &str) -> bool {
         }
     }
     let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
-    READS.iter().any(|word| rest[..end].eq_ignore_ascii_case(word))
+    READS.iter().any(|word| rest[..end].eq_ignore_ascii_case(word)) && !says_parallel(sql)
+}
+
+/// `PARALLEL WITH` chains another statement, which the server runs even as it reports an error. Refused
+/// wherever the word stands, strings and comments too: telling those apart could differ from the server.
+fn says_parallel(sql: &str) -> bool {
+    let bytes = sql.as_bytes();
+    bytes.windows(8).enumerate().any(|(at, word)| {
+        word.eq_ignore_ascii_case(b"parallel")
+            && !at.checked_sub(1).is_some_and(|i| bytes[i].is_ascii_alphabetic() || bytes[i] == b'_')
+            && !bytes.get(at + 8).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    })
 }
 
 /// The server's block comments nest.

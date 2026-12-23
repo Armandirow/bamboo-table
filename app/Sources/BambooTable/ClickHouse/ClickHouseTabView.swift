@@ -85,9 +85,9 @@ struct ClickHouseTabView: View {
                          sort: session.sortColumn.map { Sort(column: $0, descending: session.sortDescending) },
                          onSort: { column in Task { await session.sort(by: column) } },
                          page: session.page, theme: theme, notify: { copyNote = $0 })
-                    .overlay { if session.isLoading { LoadingBadge() } }
+                    .overlay { if session.isLoading { LoadingBadge(cancel: session.cancelPreview) } }
             } else if session.isLoading {
-                ProgressView("Loading…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                LoadingBadge(cancel: session.cancelPreview).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Spacer()
             }
@@ -97,6 +97,9 @@ struct ClickHouseTabView: View {
                 Button("Next") { Task { await session.show(page: session.page + 1) } }
                     .disabled(!session.hasNextPage || session.isLoading)
                 Text("Page \(session.page + 1)").foregroundStyle(.secondary)
+                if session.page > 0, session.sortColumn == nil {
+                    Text("Unsorted rows have no fixed order").foregroundStyle(.secondary).lineLimit(1)
+                }
                 if let copyNote { Text(copyNote).foregroundStyle(.secondary).lineLimit(1) }
                 Spacer()
             }
@@ -106,10 +109,16 @@ struct ClickHouseTabView: View {
 }
 
 struct LoadingBadge: View {
+    let cancel: () -> Void
     @Environment(\.theme) private var theme
 
     var body: some View {
-        ProgressView("Loading…").padding(12).background(Color(theme.field), in: .rect(cornerRadius: 8))
+        VStack(spacing: 8) {
+            ProgressView("Loading…")
+            Button("Cancel", action: cancel).buttonStyle(.bambooPlain)
+        }
+        .padding(12)
+        .background(Color(theme.field), in: .rect(cornerRadius: 8))
     }
 }
 
