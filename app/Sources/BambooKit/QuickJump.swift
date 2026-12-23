@@ -3,6 +3,8 @@ import Foundation
 public enum JumpTarget: Equatable, Hashable, Sendable {
     case group(UUID)
     case tab(UUID)
+    /// A table of the current tab's database.
+    case table(String)
 }
 
 public struct JumpItem: Identifiable, Sendable {
@@ -12,8 +14,10 @@ public struct JumpItem: Identifiable, Sendable {
     public var id: JumpTarget { target }
 }
 
-/// Groups and tabs matching every word of `query`; titles starting with the query come first.
-public func jumpItems(_ workspace: Workspace, query: String) -> [JumpItem] {
+/// Tables, groups and tabs matching every word of `query`. Once something is typed, tables
+/// come first, and in each kind the titles starting with the query do.
+public func jumpItems(_ workspace: Workspace, query: String, tables: [String] = [],
+                      database: String = "") -> [JumpItem] {
     func fold(_ text: String) -> String {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
     }
@@ -25,18 +29,24 @@ public func jumpItems(_ workspace: Workspace, query: String) -> [JumpItem] {
     }
     let needle = fold(query).trimmingCharacters(in: .whitespacesAndNewlines)
     let words = needle.split(whereSeparator: \.isWhitespace)
-    let matches = all.filter { item in
-        let title = fold(item.title), subtitle = fold(item.subtitle)
-        return words.allSatisfy { title.contains($0) || subtitle.contains($0) }
+    func matching(_ items: [JumpItem]) -> [JumpItem] {
+        let found = items.filter { item in
+            let title = fold(item.title), subtitle = fold(item.subtitle)
+            return words.allSatisfy { title.contains($0) || subtitle.contains($0) }
+        }
+        guard !needle.isEmpty else { return found }
+        return found.filter { fold($0.title).hasPrefix(needle) } + found.filter { !fold($0.title).hasPrefix(needle) }
     }
-    guard !needle.isEmpty else { return matches }
-    return matches.filter { fold($0.title).hasPrefix(needle) } + matches.filter { !fold($0.title).hasPrefix(needle) }
+    let inDatabase = tables.map { JumpItem(target: .table($0), title: $0, subtitle: database) }
+    return needle.isEmpty ? all + inDatabase : matching(inDatabase) + matching(all)
 }
 
 extension Workspace {
     /// A group opens on its first tab, or is only expanded when it has none.
     public mutating func jump(to target: JumpTarget) {
         switch target {
+        case .table:
+            break // The tab's session shows it.
         case .tab(let id):
             selectTab(id)
         case .group(let id):
