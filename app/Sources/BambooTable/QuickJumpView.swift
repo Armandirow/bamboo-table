@@ -39,7 +39,6 @@ struct QuickJumpView: View {
                             .background(Color(theme.accent, index == selection ? 0.18 : 0), in: .rect(cornerRadius: 6))
                             .contentShape(.rect)
                             .onTapGesture { selection = index; choose(items) }
-                            .id(index)
                         }
                         if items.isEmpty {
                             Text("No match").foregroundStyle(.secondary).padding()
@@ -47,7 +46,9 @@ struct QuickJumpView: View {
                     }
                     .padding(6)
                 }
-                .onChange(of: selection) { scroll.scrollTo(selection) }
+                .onChange(of: selection) {
+                    if items.indices.contains(selection) { scroll.scrollTo(items[selection].id) }
+                }
             }
             .frame(height: 260)
         }
