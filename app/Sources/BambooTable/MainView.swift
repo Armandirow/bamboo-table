@@ -112,7 +112,7 @@ struct MainView: View {
             Text("Groups keep your connections and tabs apart, for example Local and Production.")
         } actions: {
             Button("New group") {
-                model.mutate { $0.addGroup(name: "Local", colorHex: Palette.groupColors[0]) }
+                model.mutate { $0.addGroup(name: "Local", colorHex: Palette.shoot) }
             }
             .buttonStyle(.borderedProminent)
         }

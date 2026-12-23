@@ -65,5 +65,34 @@ public enum Tint {
 }
 
 public enum Palette {
-    public static let groupColors = ["#6FB35A", "#E5534B", "#E0A63A", "#5AA9E6", "#B48AE8", "#E87FB0"]
+    public static let shoot = "#B6F23C"
+    public static let groupColors = [shoot, "#6FB35A", "#E5534B", "#E0A63A", "#5AA9E6", "#B48AE8", "#E87FB0"]
+}
+
+/// Every colour of the window, for one appearance and one group colour.
+public struct Theme: Equatable, Sendable {
+    public let dark: Bool
+    public let background, sidebar, field, line, text, dim: RGB
+    /// Text fields in sheets, which have to stand out from the sheet.
+    public let input, inputBorder: RGB
+    public let accent, onAccent: RGB
+
+    public init(dark: Bool, accentHex: String?) {
+        func rgb(_ hex: String) -> RGB { RGB(hex: hex) ?? RGB(r: 0.5, g: 0.5, b: 0.5) }
+        self.dark = dark
+        background = rgb(dark ? "#101114" : "#FBFAF6")
+        sidebar = rgb(dark ? "#16181C" : "#F2F0E9")
+        field = rgb(dark ? "#1C1F24" : "#EFEDE5")
+        line = rgb(dark ? "#262A31" : "#E3E0D6")
+        text = rgb(dark ? "#ECEEE9" : "#1B1C19")
+        dim = rgb(dark ? "#83877F" : "#85847C")
+        input = rgb(dark ? "#0C0D10" : "#FFFFFF")
+        inputBorder = rgb(dark ? "#4A515C" : "#B9B4A4")
+        var base = rgb(accentHex ?? Palette.shoot)
+        // Shoot green is too bright for paper.
+        if !dark, base == rgb(Palette.shoot) { base = rgb("#3F7D22") }
+        // The surface on which a colour is hardest to read.
+        accent = base.legible(on: dark ? field : sidebar)
+        onAccent = accent.readableText
+    }
 }

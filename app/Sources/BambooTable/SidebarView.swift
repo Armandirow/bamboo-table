@@ -12,8 +12,7 @@ struct SidebarView: View {
                     GroupCard(group: group)
                 }
                 Button("＋ New group") {
-                    let color = Palette.groupColors[model.workspace.groups.count % Palette.groupColors.count]
-                    model.mutate { $0.addGroup(name: "New group", colorHex: color) }
+                    model.mutate { $0.addGroup(name: "New group", colorHex: Palette.shoot) }
                     if let group = model.workspace.groups.last { ui.sheet = .groupSettings(group) }
                 }
                 .buttonStyle(.plain)
