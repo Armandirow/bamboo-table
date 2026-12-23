@@ -49,6 +49,14 @@ up_redis() {
     rcli ACL SETUSER reader reset on '>reader-pw' '~*' '-@all' \
         +auth +select '+client|setinfo' +ping +scan +type +pttl +strlen +getrange +hlen +hstrlen +hget +hscan \
         +exists +llen +lindex +lrange +scard +sscan +zcard +zscore +zrange +zrevrange +xlen +xrevrange >/dev/null
+    seed_queues
+}
+
+# Database 1 holds queues written by the real Bull and BullMQ.
+seed_queues() {
+    docker build -q -t bambootable-test-bullseed "$root/core/tests/bullseed" >/dev/null
+    rcli -n 1 flushdb >/dev/null
+    docker run --rm --network "$net" bambootable-test-bullseed
 }
 
 rcli() {

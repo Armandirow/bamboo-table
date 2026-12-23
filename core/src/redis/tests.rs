@@ -1,5 +1,6 @@
 //! Against the throwaway server of `scripts/test-db.sh`.
 
+use super::keys::text;
 use super::*;
 use crate::CoreError;
 use crate::tunnel::TunnelConfig;
@@ -203,4 +204,119 @@ async fn expiry_and_missing_keys() {
     assert!(ttl > 0 && ttl <= 100_000);
     assert_eq!(session.key(format!("{p}:absent").into_bytes()).await.unwrap(), None);
     write(&mut admin, &["DEL", &forever]).await;
+}
+
+const BULL: [&str; 2] = ["legacy", "modern"];
+
+async fn seeded() -> std::sync::Arc<RedisSession> {
+    RedisSession::connect(RedisConfig { database: 1, ..reader() }).await.unwrap()
+}
+
+async fn listed(session: &RedisSession, queue: &str, state: JobState) -> Vec<JobSummary> {
+    session.jobs("bull".into(), queue.into(), state, 0).await.unwrap()
+}
+
+async fn count(session: &RedisSession, queue: &str) -> Vec<u64> {
+    session.queue_counts("bull".into(), queue.into()).await.unwrap().into_iter().map(|c| c.count).collect()
+}
+
+#[tokio::test]
+#[ignore]
+async fn bull_finds_the_queues() {
+    let session = seeded().await;
+    let (mut names, mut cursor) = (std::collections::BTreeSet::new(), 0);
+    loop {
+        let page = session.scan_queues("bull".into(), cursor).await.unwrap();
+        names.extend(page.names);
+        cursor = page.cursor;
+        if cursor == 0 {
+            break;
+        }
+    }
+    assert_eq!(names.into_iter().collect::<Vec<_>>(), ["legacy", "modern", "paused"]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn bull_counts_every_state() {
+    let session = seeded().await;
+    // waiting, active, delayed, completed, failed, paused, prioritized, waiting on children
+    for queue in BULL {
+        assert_eq!(count(&session, queue).await, [2, 1, 1, 1, 1, 0, 0, 0], "{queue}");
+    }
+    assert_eq!(count(&session, "paused").await, [0, 0, 0, 0, 0, 1, 0, 0]);
+    assert_eq!(listed(&session, "paused", JobState::Paused).await.len(), 1);
+    assert!(listed(&session, "paused", JobState::Waiting).await.is_empty());
+}
+
+#[tokio::test]
+#[ignore]
+async fn bull_lists_and_reads_a_failed_job() {
+    let session = seeded().await;
+    for queue in BULL {
+        let failed = listed(&session, queue, JobState::Failed).await;
+        assert_eq!(failed.len(), 1, "{queue}");
+        let summary = &failed[0];
+        assert_eq!(summary.error.as_deref(), Some("SMTP connection refused"), "{queue}");
+        assert_eq!((summary.attempts, summary.name.as_str(), summary.missing), (1, "send-welcome", false));
+        assert!(summary.created_ms.is_some() && summary.finished_ms.is_some(), "{queue}");
+        let job = session.job("bull".into(), queue.into(), summary.id.clone()).await.unwrap().unwrap();
+        assert!(job.data.text.contains("ana@example.com"), "{queue}");
+        assert!(job.stacktrace.text.contains("SMTP"), "{queue}");
+        assert_eq!(job.failure.text, "SMTP connection refused");
+        assert!(job.processed_ms.is_some(), "{queue}");
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn bull_delayed_job_says_when() {
+    let session = seeded().await;
+    for queue in BULL {
+        let job = &listed(&session, queue, JobState::Delayed).await[0];
+        let wait = job.delayed_until_ms.unwrap() - job.created_ms.unwrap();
+        assert!((3_540_000..=3_660_000).contains(&wait), "{queue}: {wait}");
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn bull_completed_job_has_a_result() {
+    let session = seeded().await;
+    for queue in BULL {
+        let done = &listed(&session, queue, JobState::Completed).await[0];
+        assert!(done.finished_ms.is_some(), "{queue}");
+        let job = session.job("bull".into(), queue.into(), done.id.clone()).await.unwrap().unwrap();
+        assert_eq!(job.return_value.text, r#"{"sent":true}"#, "{queue}");
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn bull_waiting_jobs_come_next_first() {
+    let session = seeded().await;
+    for queue in BULL {
+        let ids: Vec<String> = listed(&session, queue, JobState::Waiting).await.into_iter().map(|j| j.id).collect();
+        assert_eq!(ids, ["4", "5"], "{queue}");
+        assert!(session.jobs("bull".into(), queue.into(), JobState::Waiting, 50).await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn bull_an_oversized_field_and_a_vanished_job() {
+    let (mut admin, p) = (admin(0).await, prefix("big"));
+    let (hash, wait) = (format!("{p}:q:7"), format!("{p}:q:wait"));
+    write(&mut admin, &["HSET", &hash, "data", &"x".repeat(2 * 1_048_576), "name", "big"]).await;
+    write(&mut admin, &["RPUSH", &wait, "gone", "7"]).await;
+    for key in [&hash, &wait] {
+        write(&mut admin, &["EXPIRE", key, "300"]).await;
+    }
+    let session = RedisSession::connect(reader()).await.unwrap();
+    let job = session.job(p.clone(), "q".into(), "7".into()).await.unwrap().unwrap();
+    assert_eq!((job.data.text.as_str(), job.data.cut), ("too large to show (2097152 bytes)", true));
+    assert_eq!(job.options, plain(""));
+    let jobs = session.jobs(p.clone(), "q".into(), JobState::Waiting, 0).await.unwrap();
+    assert_eq!(jobs.iter().map(|j| (j.id.as_str(), j.missing)).collect::<Vec<_>>(), [("7", false), ("gone", true)]);
+    assert!(session.job(p, "q".into(), "nope".into()).await.unwrap().is_none());
 }
