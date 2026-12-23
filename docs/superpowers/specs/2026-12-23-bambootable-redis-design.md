@@ -1,6 +1,6 @@
 # BambooTable: Redis, read only
 
-Date: 2026-12-23. Status: awaiting approval.
+Date: 2026-12-23. Status: approved.
 Items marked **(Claude's call)** were not discussed.
 
 ## Intent
