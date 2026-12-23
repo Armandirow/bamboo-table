@@ -21,6 +21,8 @@ struct DataGrid: NSViewRepresentable {
     /// Which page of a table this is; a change starts again at the top.
     var page = 0
     var theme = Theme(dark: true, accentHex: nil)
+    /// Told when what was copied is not the whole of the values.
+    var notify: (@MainActor (String) -> Void)?
 
     var rows: [EditRow] {
         let existing = result.rows.map(EditRow.existing)
@@ -72,6 +74,17 @@ class GridTableView: NSTableView {
     weak var coordinator: GridCoordinator?
 
     @objc func copy(_ sender: Any?) { coordinator?.copySelection() }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // By character, for keyboards that are not QWERTY.
+        guard window?.firstResponder === self,
+              event.modifierFlags.intersection([.command, .shift, .option, .control]) == [.command, .shift],
+              event.charactersIgnoringModifiers?.lowercased() == "c" else {
+            return super.performKeyEquivalent(with: event)
+        }
+        coordinator?.copySelection(.chat)
+        return true
+    }
 
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
@@ -356,14 +369,18 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             ? table.selectedRowIndexes : [table.clickedRow]
     }
 
-    func copySelection() {
+    func copySelection(_ format: CopyFormat = .tsv, to pasteboard: NSPasteboard = .general) {
         let cells = table?.selectedRowIndexes.compactMap { index -> [Cell]? in
             guard rows.indices.contains(index), case .existing(let cells) = rows[index] else { return nil }
             return cells
         } ?? []
         guard !cells.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(tsv(cells), forType: .string)
+        let (text, incomplete) = copyText(format, columns: grid.result.columns, rows: cells)
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        if incomplete {
+            grid.notify?("Some copied values are incomplete: long text is cut off and binary data is left out.")
+        }
     }
 
     /// The Delete key acts on the selection alone.
@@ -385,6 +402,11 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             add("Set NULL", #selector(setNull))
         }
         add("Copy rows", #selector(copyRows))
+        add("Copy for chat", #selector(copyForChat))
+        menu.items.last?.keyEquivalent = "c"
+        menu.items.last?.keyEquivalentModifierMask = [.command, .shift]
+        add("Copy as JSON", #selector(copyAsJSON))
+        add("Copy as CSV", #selector(copyAsCSV))
         if grid.editing != nil {
             add(actionRows.count > 1 ? "Delete \(actionRows.count) rows" : "Delete row", #selector(deleteRows))
         }
@@ -395,9 +417,14 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         grid.editing?.set(rows[table.clickedRow], table.clickedColumn, nil)
     }
 
-    @objc private func copyRows() {
+    @objc private func copyRows() { copy(.tsv) }
+    @objc private func copyForChat() { copy(.chat) }
+    @objc private func copyAsJSON() { copy(.json) }
+    @objc private func copyAsCSV() { copy(.csv) }
+
+    private func copy(_ format: CopyFormat) {
         table?.selectRowIndexes(actionRows, byExtendingSelection: false)
-        copySelection()
+        copySelection(format)
     }
 
     @objc private func deleteRows() { delete(actionRows) }

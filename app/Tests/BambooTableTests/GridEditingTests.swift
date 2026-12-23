@@ -37,7 +37,11 @@ import Testing
         window.layoutIfNeeded()
     }
 
-    func reload(_ rows: [[Cell]]) { coordinator.update(to: grid(rows)) }
+    func reload(_ rows: [[Cell]], notify: (@MainActor (String) -> Void)? = nil) {
+        var next = grid(rows)
+        next.notify = notify
+        coordinator.update(to: next)
+    }
 
     func restyle(_ theme: Theme) {
         var next = grid(Self.rows)
@@ -172,4 +176,31 @@ private final class StaleClickTable: GridTableView {
 /// Cell tints make one band across a row only when the cells touch.
 @Test @MainActor func cellsLeaveNoGapBetweenThem() {
     #expect(Harness().table.intercellSpacing.width == 0)
+}
+
+@Test @MainActor func copyForChatPutsNamedRowsOnThePasteboard() {
+    let grid = Harness()
+    let pasteboard = NSPasteboard.withUniqueName()
+    grid.table.selectRowIndexes([0], byExtendingSelection: false)
+    grid.coordinator.copySelection(.chat, to: pasteboard)
+    let text = pasteboard.string(forType: .string) ?? ""
+    #expect(text.hasPrefix("```\n| id"))
+    #expect(text.contains("| name") && text.contains("| one") && !text.contains("two"))
+}
+
+@Test @MainActor func copyingACutValueSaysSo() {
+    let grid = Harness()
+    var notices: [String] = []
+    grid.reload([[Harness.text("1"), .text(value: "long", truncated: true), .null]]) { notices.append($0) }
+    grid.table.selectRowIndexes([0], byExtendingSelection: false)
+    grid.coordinator.copySelection(.json, to: .withUniqueName())
+    #expect(notices == ["Some copied values are incomplete: long text is cut off and binary data is left out."])
+}
+
+@Test @MainActor func copyWithNothingSelectedLeavesThePasteboardAlone() {
+    let grid = Harness()
+    let pasteboard = NSPasteboard.withUniqueName()
+    pasteboard.setString("before", forType: .string)
+    grid.coordinator.copySelection(.chat, to: pasteboard)
+    #expect(pasteboard.string(forType: .string) == "before")
 }
