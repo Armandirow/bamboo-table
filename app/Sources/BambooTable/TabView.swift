@@ -11,6 +11,10 @@ struct TabContentView: View {
             MariaTabView(session: session, tabID: tab.id)
                 .id(ObjectIdentifier(session))
                 .task(id: ObjectIdentifier(session)) { await session.connect() }
+        } else if let session = model.redisSession(for: tab.id) {
+            RedisTabView(session: session)
+                .id(ObjectIdentifier(session))
+                .task(id: ObjectIdentifier(session)) { await session.connect() }
         } else {
             scratchpad
         }

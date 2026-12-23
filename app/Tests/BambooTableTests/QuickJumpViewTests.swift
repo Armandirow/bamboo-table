@@ -2,19 +2,7 @@ import AppKit
 import BambooKit
 import SwiftUI
 import Testing
-import Vision
 @testable import BambooTable
-
-/// The text drawn in a view, read back from its pixels.
-@MainActor private func drawnText(in view: NSView) throws -> [String] {
-    let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-    view.cacheDisplay(in: view.bounds, to: bitmap)
-    let request = VNRecognizeTextRequest()
-    try VNImageRequestHandler(cgImage: try #require(bitmap.cgImage)).perform([request])
-    return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-}
-
-@MainActor private func settle() { RunLoop.current.run(until: Date().addingTimeInterval(0.3)) }
 
 @MainActor private func textField(in view: NSView) -> NSTextField? {
     if let field = view as? NSTextField { return field }

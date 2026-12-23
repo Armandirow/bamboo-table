@@ -33,6 +33,7 @@ public final class RedisTabSession: LiveSession {
     public var errorMessage: String?
 
     public private(set) var queues: [String] = []
+    public private(set) var isLoadingQueues = false
     public private(set) var counts: [String: [JobState: Int]] = [:]
     public private(set) var queue: String?
     public private(set) var jobState = JobState.waiting
@@ -112,6 +113,7 @@ public final class RedisTabSession: LiveSession {
         jobAsked += 1
         keysAsked += 1
         keyAsked += 1
+        isLoadingQueues = false
         (queues, counts, queue, jobs, page, jobID, job, jobGone) = ([], [:], nil, [], 0, nil, nil, false)
         (keys, keysPaused, isScanning, hasScannedKeys) = ([], false, false, false)
         (selectedKey, keyDetail, keyGone) = (nil, nil, false)
@@ -146,6 +148,8 @@ public final class RedisTabSession: LiveSession {
     private func loadQueues() async {
         queuesAsked += 1
         let asked = queuesAsked
+        isLoadingQueues = true
+        defer { if asked == queuesAsked { isLoadingQueues = false } }
         var names: Set<String> = []
         var next: UInt64 = 0
         repeat {
