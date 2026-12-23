@@ -1,0 +1,155 @@
+import BambooCore
+import BambooKit
+import Charts
+import SwiftUI
+
+struct ClickHouseQueryView: View {
+    @Bindable var session: ClickHouseTabSession
+    let tabID: UUID
+    @Environment(AppModel.self) private var model
+    @Environment(\.theme) private var theme
+    @State private var selection = NSRange(location: 0, length: 0)
+    /// The statement being bookmarked, while its name is asked for.
+    @State private var bookmarking: String?
+    @State private var name = ""
+    @State private var copyNote: String?
+
+    private var text: Binding<String> {
+        Binding { model.workspace.tabs.first { $0.id == tabID }?.text ?? "" }
+            set: { model.setText($0, tab: tabID) }
+    }
+
+    var body: some View {
+        VSplitView {
+            VStack(spacing: 6) {
+                SQLEditor(text: text, selection: $selection, insertion: $session.insertion, schema: session.schema)
+                    .clipShape(.rect(cornerRadius: 8))
+                HStack {
+                    Button("Run  ⌘↩") { Task { await session.run(sql: text.wrappedValue, selection: selection) } }
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .buttonStyle(.bamboo)
+                        .disabled(session.isRunning)
+                    Button("☆ Bookmark  ⌘D") {
+                        name = ""
+                        bookmarking = session.statement(in: text.wrappedValue, selection: selection)
+                    }
+                    .keyboardShortcut("d")
+                    .buttonStyle(.bambooPlain)
+                    if session.isRunning {
+                        ProgressView().controlSize(.small)
+                        Button("Cancel") { session.cancel() }.buttonStyle(.bambooPlain)
+                    }
+                    Spacer()
+                    summary
+                }
+            }
+            .frame(minHeight: 110, idealHeight: 170)
+            results.frame(minHeight: 120, maxHeight: .infinity)
+        }
+        .alert("Name this bookmark", isPresented: Binding(get: { bookmarking != nil }, set: { _ in }),
+               presenting: bookmarking) { statement in
+            TextField("Name", text: $name)
+            Button("Save") { keep(statement) }
+            Button("Cancel", role: .cancel) { bookmarking = nil }
+        }
+    }
+
+    private func keep(_ statement: String) {
+        bookmarking = nil
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let connection = model.workspace.tabs.first(where: { $0.id == tabID })?.connectionID
+        else { return }
+        model.editLibrary { $0.bookmark(statement, name: trimmed, connection: connection) }
+    }
+
+    @ViewBuilder private var results: some View {
+        if let error = session.queryError {
+            VStack {
+                ErrorStrip(text: error) { session.queryError = nil }
+                Spacer()
+            }
+        } else if let result = session.queryResult {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    BambooSegmented(label: "Show as", selection: $session.showsChart,
+                                    segments: [("Table", false), ("Chart", true)])
+                    if let copyNote { Text(copyNote).foregroundStyle(.secondary).lineLimit(1) }
+                    Spacer()
+                }
+                if session.showsChart {
+                    ResultChart(result: result)
+                } else {
+                    DataGrid(result: result.grid, theme: theme, notify: { copyNote = $0 })
+                }
+            }
+        } else {
+            ContentUnavailableView(session.isRunning ? "Running…" : "⌘↩ runs the statement at the cursor",
+                                   systemImage: "terminal")
+        }
+    }
+
+    @ViewBuilder private var summary: some View {
+        if let result = session.queryResult {
+            let read = ByteCountFormatter.string(fromByteCount: Int64(clamping: result.bytesRead), countStyle: .binary)
+            Text("\(result.rows.count) rows · \(result.elapsedMs) ms · read \(result.rowsRead.formatted()) rows, \(read)")
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            if result.capped {
+                Label("First 10,000 rows only", systemImage: "scissors").foregroundStyle(.orange)
+            }
+        }
+    }
+}
+
+struct ResultChart: View {
+    let result: ChAnswer
+    @Environment(\.theme) private var theme
+    @State private var value: String?
+
+    var body: some View {
+        if let data = chartData(columns: result.columns, rows: result.rows, value: value) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    if data.values.count > 1 {
+                        Picker("Value", selection: Binding(get: { data.value }, set: { value = $0 })) {
+                            ForEach(data.values, id: \.self) { Text($0).tag($0) }
+                        }
+                        .fixedSize()
+                    } else {
+                        Text(data.value).fontWeight(.semibold)
+                    }
+                    Text("by \(data.label)").foregroundStyle(.secondary)
+                    if data.points.count == ChartData.limit {
+                        Text("first \(ChartData.limit) points").foregroundStyle(.orange)
+                    }
+                }
+                Chart(Array(data.points.enumerated()), id: \.offset) { _, point in
+                    if data.overTime {
+                        LineMark(x: .value(data.label, point.x), y: .value(data.value, point.y))
+                            .foregroundStyle(Color(theme.accent))
+                    } else {
+                        BarMark(x: .value(data.label, point.x), y: .value(data.value, point.y))
+                            .foregroundStyle(Color(theme.accent))
+                    }
+                }
+                // Every label would be cut to nothing, so about five are written.
+                .chartXAxis {
+                    let step = max(1, (data.points.count + 4) / 5)
+                    let written = Set(stride(from: 0, to: data.points.count, by: step).map { data.points[$0].x })
+                    AxisMarks { mark in
+                        if let label = mark.as(String.self), written.contains(label) {
+                            AxisTick()
+                            AxisValueLabel(collisionResolution: .disabled) { Text(label).fixedSize() }
+                        }
+                    }
+                }
+                // The outer labels reach past the plot.
+                .padding(.horizontal, 24)
+            }
+            .padding(6)
+        } else {
+            ContentUnavailableView("Nothing to chart", systemImage: "chart.bar",
+                                   description: Text("A chart needs a column of numbers."))
+        }
+    }
+}

@@ -81,7 +81,9 @@ private func json(_ columns: [ResultColumn], _ rows: [[Cell]]) -> String {
             let value = switch pair.1 {
             case .null, .binary: "null"
             // Written as the server sent it: a Double would lose digits.
-            case .text(let text, _): numericTypes.contains(pair.0.typeName) && isJSONNumber(text) ? text : string(text)
+            case .text(let text, _):
+                (numericTypes.contains(pair.0.typeName) || isNumericType(pair.0.typeName)) && isJSONNumber(text)
+                    ? text : string(text)
             }
             return "\(key): \(value)"
         }

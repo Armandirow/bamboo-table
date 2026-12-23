@@ -20,6 +20,7 @@ public final class AppModel {
     @ObservationIgnored let maria: MariaConnector
     @ObservationIgnored let redis: RedisConnector
     @ObservationIgnored let elastic: ElasticConnector
+    @ObservationIgnored let clickhouse: ClickHouseConnector
     /// Live connections by tab, each with the settings it was opened from.
     @ObservationIgnored private var sessions: [UUID: (connection: Connection, session: any LiveSession)] = [:]
     @ObservationIgnored private var closing: [Task<Void, Never>] = []
@@ -28,12 +29,14 @@ public final class AppModel {
 
     public init(store: WorkspaceStore, secrets: SecretStore, maria: @escaping MariaConnector = RustMaria.connect,
                 redis: @escaping RedisConnector = RustRedis.connect,
-                elastic: @escaping ElasticConnector = RustElastic.connect) {
+                elastic: @escaping ElasticConnector = RustElastic.connect,
+                clickhouse: @escaping ClickHouseConnector = RustClickHouse.connect) {
         self.store = store
         self.secrets = secrets
         self.maria = maria
         self.redis = redis
         self.elastic = elastic
+        self.clickhouse = clickhouse
         libraryStore = QueryLibraryStore(beside: store.url)
         let loaded = libraryStore.load()
         library = loaded.library
@@ -161,11 +164,7 @@ public final class AppModel {
         session.onViewChange = { [weak self] database, table, mode in
             self?.mutate { $0.setView(database: database, table: table, mode: mode, tab: tabID) }
         }
-        let connectionID = connection.id
-        session.onRun = { [weak self] sql in
-            guard self?.workspace.connection(connectionID) != nil else { return }
-            self?.editLibrary { $0.record(sql, connection: connectionID) }
-        }
+        session.onRun = recorder(connection.id)
         sessions[tabID] = (connection, session)
         return session
     }
@@ -198,10 +197,35 @@ public final class AppModel {
         return session
     }
 
+    /// The same for a ClickHouse tab. Nil for other engines.
+    public func clickHouseSession(for tabID: UUID) -> ClickHouseTabSession? {
+        _ = sessionGeneration
+        guard let tab = workspace.tabs.first(where: { $0.id == tabID }),
+              let connection = workspace.connection(tab.connectionID), connection.engine == .clickhouse
+        else { return nil }
+        if let existing = sessions[tabID] { return existing.session as? ClickHouseTabSession }
+
+        let session = ClickHouseTabSession(config: clickHouseConfig(connection, password: storedPassword(connection.id)),
+                                           connector: clickhouse)
+        session.onRun = recorder(connection.id)
+        sessions[tabID] = (connection, session)
+        return session
+    }
+
+    /// Keeps what is run in the connection's history.
+    private func recorder(_ connectionID: UUID) -> (String) -> Void {
+        { [weak self] sql in
+            guard self?.workspace.connection(connectionID) != nil else { return }
+            self?.editLibrary { $0.record(sql, connection: connectionID) }
+        }
+    }
+
     /// Logs in once to try the settings.
     public func testLogin(_ connection: Connection, password: String?) async -> String {
         do {
-            if connection.engine == .elasticsearch {
+            if connection.engine == .clickhouse {
+                await (try await clickhouse(clickHouseConfig(connection, password: password))).close()
+            } else if connection.engine == .elasticsearch {
                 await (try await elastic(elasticConfig(connection, password: password))).close()
             } else if connection.engine == .redis {
                 await (try await redis(redisConfig(connection, password: password))).close()

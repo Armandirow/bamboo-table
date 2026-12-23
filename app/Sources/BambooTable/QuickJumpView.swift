@@ -12,9 +12,10 @@ struct QuickJumpView: View {
     var body: some View {
         let session = current
         let elastic = currentElastic
-        let items = jumpItems(model.workspace, query: query,
-                              tables: session?.tables.map(\.name) ?? elastic?.shownIndices.map(\.name) ?? [],
-                              database: session?.database ?? (elastic == nil ? "" : "index"))
+        let clickHouse = currentClickHouse
+        let other = elastic?.shownIndices.map(\.name) ?? clickHouse.map { $0.tables.map($0.label) } ?? []
+        let items = jumpItems(model.workspace, query: query, tables: session?.tables.map(\.name) ?? other,
+                              database: session?.database ?? (elastic != nil ? "index" : clickHouse != nil ? "table" : ""))
 
         VStack(spacing: 0) {
             TextField("Jump to a group, tab or table…", text: $query)
@@ -76,6 +77,8 @@ struct QuickJumpView: View {
         } else if case .table(let name) = target, let elastic = currentElastic {
             elastic.view = .documents
             Task { await elastic.select(index: name) }
+        } else if case .table(let name) = target, let clickHouse = currentClickHouse {
+            Task { await clickHouse.select(table: name) }
         } else {
             model.mutate { $0.jump(to: target) }
         }
@@ -91,6 +94,12 @@ struct QuickJumpView: View {
 
     private var currentElastic: ElasticTabSession? {
         guard let tab = model.workspace.activeTabID, let session = model.elasticSession(for: tab),
+              session.state == .ready else { return nil }
+        return session
+    }
+
+    private var currentClickHouse: ClickHouseTabSession? {
+        guard let tab = model.workspace.activeTabID, let session = model.clickHouseSession(for: tab),
               session.state == .ready else { return nil }
         return session
     }
