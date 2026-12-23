@@ -10,13 +10,9 @@ struct MariaTabView: View {
         case .connecting:
             ProgressView("Connecting…").frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let reason):
-            ContentUnavailableView {
-                Label("Not connected", systemImage: "bolt.slash")
-            } description: {
-                Text(reason).textSelection(.enabled)
-            } actions: {
+            EmptyArt(title: "Not connected", message: reason, faded: true) {
                 Button("Reconnect") { Task { await session.reconnect() } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bamboo)
             }
         case .ready:
             HStack(spacing: 0) {

@@ -4,6 +4,7 @@ import SwiftUI
 struct SidebarView: View {
     @Environment(AppModel.self) private var model
     @Environment(UIState.self) private var ui
+    @Environment(\.theme) private var theme
 
     var body: some View {
         ScrollView {
@@ -23,5 +24,15 @@ struct SidebarView: View {
             }
             .padding(8)
         }
+        // Behind the tabs, so it can neither cover nor block them.
+        .background(alignment: .bottomLeading) {
+            Image(nsImage: Artwork.grove(theme.accent))
+                .resizable()
+                .frame(width: 162, height: 250)
+                .opacity(theme.dark ? 0.17 : 0.16)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .background(Color(theme.sidebar))
     }
 }

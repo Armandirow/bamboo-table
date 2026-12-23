@@ -9,6 +9,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return AppModel(store: WorkspaceStore(url: url), secrets: KeychainSecretStore())
     }()
 
+    /// `BAMBOO_APPEARANCE=dark|light` overrides the system, to look at both.
+    @MainActor func applicationDidFinishLaunching(_ notification: Notification) {
+        switch ProcessInfo.processInfo.environment["BAMBOO_APPEARANCE"] {
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        default: break
+        }
+    }
+
     @MainActor func applicationWillTerminate(_ notification: Notification) { model.flush() }
     // With unwritten changes the app stays, so that closing the window loses nothing.
     @MainActor func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

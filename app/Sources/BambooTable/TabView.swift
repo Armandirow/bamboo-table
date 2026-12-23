@@ -4,6 +4,7 @@ import SwiftUI
 struct TabContentView: View {
     let tab: WorkspaceTab
     @Environment(AppModel.self) private var model
+    @Environment(\.theme) private var theme
 
     var body: some View {
         if let session = model.session(for: tab.id) {
@@ -34,7 +35,7 @@ struct TabContentView: View {
             .autocorrectionDisabled()
             .scrollContentBackground(.hidden)
             .padding(8)
-            .background(.background, in: .rect(cornerRadius: 8))
+            .background(Color(theme.field), in: .rect(cornerRadius: 8))
         }
         .padding(10)
     }

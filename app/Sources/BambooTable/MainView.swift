@@ -4,47 +4,47 @@ import SwiftUI
 struct MainView: View {
     @Environment(AppModel.self) private var model
     @Environment(UIState.self) private var ui
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         @Bindable var ui = ui
         let group = model.workspace.activeGroup
-        let accent = group.map { Color(RGB.of($0)) }
+        let theme = Theme(dark: scheme == .dark, accentHex: group?.colorHex)
 
         VStack(spacing: 0) {
-            titleBar(group)
-                .background((accent ?? .gray).opacity(accent == nil ? 0.08 : 0.26))
+            titleBar(group, theme)
+                .background(LinearGradient(stops: [.init(color: Color(theme.accent, 0.22), location: 0),
+                                                   .init(color: .clear, location: 0.55)],
+                                           startPoint: .leading, endPoint: .trailing))
             if let group, group.showsBanner {
                 GroupBanner(group: group)
             }
-            if model.workspace.groups.isEmpty {
-                emptyState
-            } else {
-                HStack(spacing: 0) {
-                    SidebarView()
-                        .frame(width: 240)
-                    Divider()
-                    if let tab = model.workspace.activeTab {
-                        TabContentView(tab: tab).id(tab.id)
-                    } else {
-                        ContentUnavailableView("No tab open", systemImage: "rectangle.stack",
-                                               description: Text("Use ＋ on a group to open one."))
-                    }
+            HStack(spacing: 0) {
+                SidebarView()
+                    .frame(width: 240)
+                BambooRule(vertical: true)
+                if let tab = model.workspace.activeTab {
+                    TabContentView(tab: tab).id(tab.id)
+                } else if model.workspace.connections.isEmpty {
+                    welcome
+                } else {
+                    ContentUnavailableView("No tab open", systemImage: "rectangle.stack",
+                                           description: Text("Use ＋ on a group to open one."))
                 }
             }
         }
-        .background((accent ?? .clear).opacity(Tint.window))
-        .background(Color(nsColor: .windowBackgroundColor))
-        .overlay { Rectangle().strokeBorder(accent ?? .clear, lineWidth: 2).allowsHitTesting(false) }
+        .background(Color(theme.background))
         .ignoresSafeArea()
         .overlay(alignment: .top) {
             if ui.showsQuickJump {
                 ZStack(alignment: .top) {
-                    Color.black.opacity(0.2).onTapGesture { ui.showsQuickJump = false }
+                    Color.black.opacity(0.3).onTapGesture { ui.showsQuickJump = false }
                     QuickJumpView().padding(.top, 70)
                 }
                 .ignoresSafeArea()
             }
         }
+        .themed(group)
         .sheet(item: $ui.sheet) { route in
             switch route {
             case .groupSettings(let group): GroupSettingsSheet(group: group)
@@ -92,9 +92,14 @@ struct MainView: View {
         }
     }
 
-    private func titleBar(_ group: ConnectionGroup?) -> some View {
-        HStack {
-            Text("🎋 BambooTable").fontWeight(.bold)
+    private func titleBar(_ group: ConnectionGroup?, _ theme: Theme) -> some View {
+        HStack(spacing: 8) {
+            Image(nsImage: Artwork.mark(dark: true)).resizable().frame(width: 24, height: 24)
+                .accessibilityHidden(true)
+            Text("bamboo\(Text("table").foregroundStyle(Color(theme.accent)))")
+                .font(.system(size: 16, weight: .heavy))
+                .tracking(-0.3)
+                .fixedSize()
             if let group, let tab = model.workspace.activeTab {
                 Text("\(group.name) / \(tab.title)").foregroundStyle(.secondary).lineLimit(1)
             }
@@ -105,17 +110,13 @@ struct MainView: View {
         .frame(height: 38)
     }
 
-    private var emptyState: some View {
-        ContentUnavailableView {
-            Label("Welcome to BambooTable", systemImage: "leaf")
-        } description: {
-            Text("Groups keep your connections and tabs apart, for example Local and Production.")
-        } actions: {
-            Button("New group") {
-                model.mutate { $0.addGroup(name: "Local", colorHex: Palette.shoot) }
+    private var welcome: some View {
+        EmptyArt(title: "Plant your first connection", message: "MariaDB, ClickHouse, Redis or Elasticsearch") {
+            Button("New connection") {
+                let draft = model.firstConnectionDraft()
+                ui.sheet = .connection(draft, isNew: true)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.bamboo)
         }
-        .frame(maxHeight: .infinity)
     }
 }

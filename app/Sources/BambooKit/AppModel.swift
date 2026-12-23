@@ -193,6 +193,16 @@ public final class AppModel {
         removeSecret(id)
     }
 
+    /// A new connection from the welcome screen: it goes in the first group, made if there is none.
+    public func firstConnectionDraft() -> ConnectionDraft {
+        let group = workspace.groups.first?.id ?? {
+            var id = UUID()
+            mutate { id = $0.addGroup(name: "Local", colorHex: Palette.shoot) }
+            return id
+        }()
+        return ConnectionDraft(groupID: group)
+    }
+
     public func deleteGroup(_ id: UUID) {
         let connections = workspace.connections.filter { $0.groupID == id }
         mutate { $0.deleteGroup(id) }

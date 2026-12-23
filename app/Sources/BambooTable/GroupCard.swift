@@ -5,31 +5,19 @@ struct GroupCard: View {
     let group: ConnectionGroup
     @Environment(AppModel.self) private var model
     @Environment(UIState.self) private var ui
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.theme) private var theme
 
-    private var isActive: Bool { model.workspace.activeGroup?.id == group.id }
-    private var color: RGB { .of(group) }
-    private var headerText: Color {
-        Color(isActive ? color.readableText : color.legible(on: .window(scheme)))
-    }
+    /// The colours of this group, which may not be the active one.
+    private var own: Theme { Theme(dark: theme.dark, accentHex: group.colorHex) }
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 2) {
             header
             if !group.isCollapsed {
-                VStack(spacing: 2) {
-                    ForEach(model.workspace.tabs(in: group.id)) { tab in
-                        TabRow(tab: tab, color: color)
-                    }
+                ForEach(model.workspace.tabs(in: group.id)) { tab in
+                    TabRow(tab: tab, own: own)
                 }
-                .padding(5)
             }
-        }
-        .background(Color(color).opacity(isActive ? Tint.activeCard : 0))
-        .clipShape(.rect(cornerRadius: 12))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(Color(color).opacity(isActive ? 1 : 0.4), lineWidth: isActive ? 2.5 : 1.5)
         }
     }
 
@@ -39,8 +27,9 @@ struct GroupCard: View {
                 model.mutate { $0.toggleCollapsed(group.id) }
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: group.isCollapsed ? "chevron.right" : "chevron.down").frame(width: 12)
-                    Text(group.name).font(.system(size: 15, weight: .heavy)).lineLimit(1)
+                    Image(systemName: group.isCollapsed ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 9, weight: .bold)).frame(width: 10)
+                    Text(group.name.uppercased()).font(.system(size: 11, weight: .bold)).tracking(1.5).lineLimit(1)
                     Spacer()
                     Text("\(model.openTabCount(group: group.id))").font(.caption).opacity(0.75)
                 }
@@ -49,10 +38,10 @@ struct GroupCard: View {
             .buttonStyle(.plain)
             addMenu
         }
-        .foregroundStyle(headerText)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 10)
-        .background(isActive ? Color(color) : .clear)
+        .foregroundStyle(Color(own.accent))
+        .padding(.horizontal, 8)
+        .padding(.top, 10)
+        .padding(.bottom, 4)
         .contextMenu { groupActions }
     }
 
@@ -102,8 +91,8 @@ struct GroupCard: View {
 
 struct TabRow: View {
     let tab: WorkspaceTab
-    let color: RGB
-    @Environment(\.colorScheme) private var scheme
+    let own: Theme
+    @Environment(\.theme) private var theme
     @Environment(AppModel.self) private var model
     @Environment(UIState.self) private var ui
     @State private var hovering = false
@@ -135,8 +124,10 @@ struct TabRow: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .foregroundStyle(isSelected ? Color(color.selectedRow(on: .window(scheme)).readableText) : .primary)
-        .background(Color(color).opacity(isSelected ? Tint.selectedRow : 0), in: .rect(cornerRadius: 7))
+        .background(Color(theme.field, isSelected ? 1 : 0), in: .rect(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8).strokeBorder(Color(own.accent, isSelected ? 0.55 : 0))
+        }
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Close tab") { model.requestClose(tab.id) }

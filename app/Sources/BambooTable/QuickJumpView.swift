@@ -4,6 +4,7 @@ import SwiftUI
 struct QuickJumpView: View {
     @Environment(AppModel.self) private var model
     @Environment(UIState.self) private var ui
+    @Environment(\.theme) private var theme
     @State private var query = ""
     @State private var selection = 0
     @FocusState private var focused: Bool
@@ -21,7 +22,7 @@ struct QuickJumpView: View {
                 .onKeyPress(.downArrow) { move(1, items.count) }
                 .onKeyPress(.upArrow) { move(-1, items.count) }
                 .onKeyPress(.escape) { close() }
-            Divider()
+            BambooRule()
             ScrollViewReader { scroll in
                 ScrollView {
                     VStack(spacing: 2) {
@@ -33,7 +34,7 @@ struct QuickJumpView: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(.tint.opacity(index == selection ? 0.3 : 0), in: .rect(cornerRadius: 6))
+                            .background(Color(theme.accent, index == selection ? 0.18 : 0), in: .rect(cornerRadius: 6))
                             .contentShape(.rect)
                             .onTapGesture { selection = index; choose(items) }
                             .id(index)
@@ -49,7 +50,8 @@ struct QuickJumpView: View {
             .frame(height: 260)
         }
         .frame(width: 440)
-        .background(.regularMaterial, in: .rect(cornerRadius: 12))
+        .background(Color(theme.background), in: .rect(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color(theme.line)) }
         .shadow(radius: 20)
         .onAppear { focused = true }
         .onChange(of: query) { selection = 0 }

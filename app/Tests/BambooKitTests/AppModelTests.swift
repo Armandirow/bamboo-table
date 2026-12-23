@@ -79,3 +79,19 @@ private func saved(_ store: WorkspaceStore) throws -> Workspace {
     model.flush()
     #expect(try saved(store).tabs.first?.text == "SELECT 1")
 }
+
+@Test @MainActor func firstConnectionStartsALocalGroup() {
+    let model = AppModel(store: temporaryStore(), secrets: InMemorySecretStore())
+    let draft = model.firstConnectionDraft()
+    #expect(model.workspace.groups.map(\.name) == ["Local"])
+    #expect(model.workspace.groups.first?.colorHex == Palette.shoot)
+    #expect(draft.groupID == model.workspace.groups.first?.id)
+}
+
+@Test @MainActor func firstConnectionUsesAnExistingGroup() {
+    let model = AppModel(store: temporaryStore(), secrets: InMemorySecretStore())
+    model.mutate { _ = $0.addGroup(name: "Production", colorHex: "#E5534B") }
+    let draft = model.firstConnectionDraft()
+    #expect(model.workspace.groups.count == 1)
+    #expect(draft.groupID == model.workspace.groups.first?.id)
+}
