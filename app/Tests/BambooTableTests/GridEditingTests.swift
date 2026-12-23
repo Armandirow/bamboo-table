@@ -39,6 +39,12 @@ import Testing
 
     func reload(_ rows: [[Cell]]) { coordinator.update(to: grid(rows)) }
 
+    func restyle(_ theme: Theme) {
+        var next = grid(Self.rows)
+        next.theme = theme
+        coordinator.update(to: next)
+    }
+
     var editor: NSTextView? { window.firstResponder as? NSTextView }
 
     func type(_ text: String) { editor!.insertText(text, replacementRange: editor!.selectedRange()) }
@@ -140,4 +146,25 @@ private final class StaleClickTable: GridTableView {
     let text = try #require(cell.textField?.attributedStringValue)
     let style = text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
     #expect(style?.lineBreakMode == .byTruncatingTail)
+}
+
+@Test @MainActor func gridTakesTheThemeAndFollowsIt() throws {
+    let grid = Harness()
+    let night = Theme(dark: true, accentHex: nil), paper = Theme(dark: false, accentHex: nil)
+    grid.restyle(night)
+    #expect(grid.table.backgroundColor == NSColor(night.background))
+    grid.restyle(paper)
+    #expect(grid.table.backgroundColor == NSColor(paper.background))
+    let cell = try #require(grid.table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTableCellView)
+    let drawn = cell.textField?.attributedStringValue.attribute(.foregroundColor, at: 0, effectiveRange: nil)
+    #expect(drawn as? NSColor == NSColor(paper.text))
+}
+
+@Test @MainActor func selectedRowsAreDrawnInTheGroupColour() throws {
+    let grid = Harness()
+    let red = Theme(dark: true, accentHex: "#E5534B")
+    grid.restyle(red)
+    let row = try #require(grid.coordinator.tableView(grid.table, rowViewForRow: 0) as? GridRowView)
+    #expect(row.accent == red.accent)
+    #expect(grid.table.tableColumns.map(\.title) == ["id", "name", "note"])
 }

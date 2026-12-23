@@ -14,12 +14,13 @@ struct EditableGrid: View {
     /// Set to ask for the pending changes to be applied.
     @Binding var applies: Bool
     @State private var reviewing = false
+    @Environment(\.theme) private var theme
     @State private var rowsToDelete: [EditRow]?
 
     var body: some View {
         let shape = TableShape(result)
         VStack(spacing: 6) {
-            DataGrid(result: result, editing: shape.map(editing), sort: sort, onSort: onSort, page: page)
+            DataGrid(result: result, editing: shape.map(editing), sort: sort, onSort: onSort, page: page, theme: theme)
             if let failure = session.applyFailure {
                 HStack {
                     ErrorStrip(text: failure.message) { session.applyFailure = nil }

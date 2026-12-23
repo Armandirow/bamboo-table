@@ -20,6 +20,7 @@ struct DataGrid: NSViewRepresentable {
     var onSort: (@MainActor (String) -> Void)?
     /// Which page of a table this is; a change starts again at the top.
     var page = 0
+    var theme = Theme(dark: true, accentHex: nil)
 
     var rows: [EditRow] {
         let existing = result.rows.map(EditRow.existing)
@@ -39,12 +40,12 @@ struct DataGrid: NSViewRepresentable {
         table.coordinator = coordinator
         table.dataSource = coordinator
         table.delegate = coordinator
-        table.usesAlternatingRowBackgroundColors = true
         table.allowsMultipleSelection = true
         table.allowsColumnReordering = false
         table.columnAutoresizingStyle = .noColumnAutoresizing
-        table.gridStyleMask = [.solidVerticalGridLineMask]
-        table.rowHeight = 22
+        table.gridStyleMask = [.solidHorizontalGridLineMask]
+        table.rowHeight = 24
+        table.headerView = GridHeaderView(frame: NSRect(x: 0, y: 0, width: 0, height: 26))
         table.style = .plain
         table.target = coordinator
         table.doubleAction = #selector(GridCoordinator.doubleClicked)
@@ -57,6 +58,7 @@ struct DataGrid: NSViewRepresentable {
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
         coordinator.table = table
+        coordinator.paint()
         return scroll
     }
 
@@ -119,6 +121,7 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             table.tableColumns.reversed().forEach(table.removeTableColumn)
             for (index, name) in names.enumerated() {
                 let column = NSTableColumn(identifier: .init(String(index)))
+                column.headerCell = GridHeaderCell(textCell: name)
                 column.title = name
                 column.width = width(of: index, named: name)
                 column.minWidth = 40
@@ -126,7 +129,8 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             }
             table.reloadData()
             table.scrollRowToVisible(0)
-        } else if old.result.rows != new.result.rows || old.editing?.buffer != new.editing?.buffer {
+        } else if old.result.rows != new.result.rows || old.editing?.buffer != new.editing?.buffer
+                    || old.theme != new.theme {
             // Reloading would throw away what is being typed.
             if session == nil { reload() } else { needsReload = true }
         }
@@ -135,7 +139,27 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             let sorted = new.sort.map { $0.column == names[index] } ?? false
             let arrow = new.sort?.descending == true ? "NSDescendingSortIndicator" : "NSAscendingSortIndicator"
             table.setIndicatorImage(sorted ? NSImage(named: arrow) : nil, in: column)
+            (column.headerCell as? GridHeaderCell)?.descending = sorted ? new.sort?.descending == true : nil
         }
+        paint()
+    }
+
+    /// The colours that the table holds itself; cells and rows take theirs as they are made.
+    func paint() {
+        guard let table else { return }
+        let theme = grid.theme
+        table.backgroundColor = NSColor(theme.background)
+        table.gridColor = NSColor(theme.line)
+        table.enclosingScrollView?.backgroundColor = NSColor(theme.background)
+        (table.headerView as? GridHeaderView)?.theme = theme
+        for column in table.tableColumns { (column.headerCell as? GridHeaderCell)?.theme = theme }
+        table.headerView?.needsDisplay = true
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let view = GridRowView()
+        view.accent = grid.theme.accent
+        return view
     }
 
     private func reload() {
@@ -189,7 +213,7 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         var attributes: [NSAttributedString.Key: Any] = [
             .font: Self.font,
             .paragraphStyle: oneLine,
-            .foregroundColor: display.isPlaceholder ? NSColor.tertiaryLabelColor : .labelColor,
+            .foregroundColor: NSColor(display.isPlaceholder ? grid.theme.dim : grid.theme.text),
         ]
         if deleted { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         field.attributedStringValue = NSAttributedString(string: display.text, attributes: attributes)
@@ -260,9 +284,9 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         field.isEditable = true
         field.isSelectable = true
         field.stringValue = value
-        field.textColor = .labelColor
+        field.textColor = NSColor(grid.theme.text)
         field.drawsBackground = true
-        field.backgroundColor = .textBackgroundColor
+        field.backgroundColor = NSColor(grid.theme.input)
         session = Session(row: gridRow, rowIndex: row, column: column, field: field)
         table.window?.makeFirstResponder(field)
     }
