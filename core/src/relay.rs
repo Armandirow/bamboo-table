@@ -4,7 +4,7 @@
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-pub(super) struct Relay {
+pub(crate) struct Relay {
     pub port: u16,
     task: tokio::task::JoinHandle<()>,
 }
@@ -16,7 +16,7 @@ impl Drop for Relay {
 }
 
 /// Answers `CONNECT`, whatever it names, by connecting to `to` on this Mac.
-pub(super) async fn relay(to: u16) -> std::io::Result<Relay> {
+pub(crate) async fn relay(to: u16) -> std::io::Result<Relay> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
     let task = tokio::spawn(async move {

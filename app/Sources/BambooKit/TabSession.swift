@@ -330,16 +330,9 @@ public final class TabSession {
 
     /// The selection, or else the statement the cursor is in.
     public func statement(in sql: String, selection: NSRange) -> String? {
-        queryError = nil
-        let text = sql as NSString
-        if selection.length > 0, NSMaxRange(selection) <= text.length {
-            let parts = splitStatements(sql: text.substring(with: selection))
-            if parts.count > 1 { queryError = "Run one statement at a time." }
-            return parts.count == 1 ? parts[0].text : nil
-        }
-        // The statement the cursor is in or just after.
-        let parts = splitStatements(sql: sql)
-        return (parts.last { $0.start <= selection.location } ?? parts.first)?.text
+        let found = statementToRun(sql, selection: selection)
+        queryError = found.problem
+        return found.statement
     }
 
     private func execute(_ statement: String, access: Access) async {

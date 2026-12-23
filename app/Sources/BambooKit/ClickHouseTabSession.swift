@@ -1,0 +1,253 @@
+@preconcurrency import BambooCore
+import Foundation
+import Observation
+
+/// What the right side of a ClickHouse tab shows.
+public enum ClickHouseView: Sendable { case data, columns, query }
+
+/// One tab's ClickHouse server and what it is looking at. Nothing here changes the server.
+@MainActor @Observable
+public final class ClickHouseTabSession: LiveSession {
+    public enum State: Equatable {
+        case connecting, ready
+        case failed(String)
+    }
+
+    public static let rowsPerPage = 100
+
+    public let config: ClickHouseConfig
+    public private(set) var state = State.connecting
+    public var view = ClickHouseView.query
+    public var errorMessage: String?
+    public private(set) var tables: [ChTable] = []
+    public var filter = ""
+    /// The table being looked at, as `label` names it.
+    public private(set) var table: String?
+    public private(set) var columns: [ChColumn] = []
+    public private(set) var preview: ChAnswer?
+    public private(set) var page = 0
+    public private(set) var sortColumn: String?
+    public private(set) var sortDescending = false
+    public private(set) var isLoading = false
+    public private(set) var queryResult: ChAnswer?
+    public var queryError: String?
+    public private(set) var isRunning = false
+    public var showsChart = false
+    public var sidebarShowsSaved = false
+    /// Text waiting to be put in the editor.
+    public var insertion: String?
+    /// Told each statement that is sent, for the history.
+    @ObservationIgnored public var onRun: ((String) -> Void)?
+
+    private var columnNames: [String: [String]] = [:]
+
+    var pendingCount: Int { 0 }
+
+    @ObservationIgnored private let connector: ClickHouseConnector
+    @ObservationIgnored private var service: (any ClickHouseService)?
+    @ObservationIgnored private var started = false
+    @ObservationIgnored private var closed = false
+    @ObservationIgnored private var link = 0
+    // Bumped when what is wanted changes, so late answers are thrown away.
+    @ObservationIgnored private var queryAsked = 0
+    @ObservationIgnored private var previewAsked = 0
+    @ObservationIgnored private var queryID: String?
+    @ObservationIgnored private var previewID: String?
+
+    public init(config: ClickHouseConfig, connector: @escaping ClickHouseConnector) {
+        self.config = config
+        self.connector = connector
+    }
+
+    private var database: String { config.database.flatMap { $0.isEmpty ? nil : $0 } ?? "default" }
+
+    /// Tables of other databases carry theirs.
+    public func label(_ table: ChTable) -> String {
+        table.database == database ? table.name : "\(table.database).\(table.name)"
+    }
+
+    public var shownTables: [ChTable] {
+        tables.filter { filter.isEmpty || label($0).localizedCaseInsensitiveContains(filter) }
+    }
+
+    public var schema: SQLSchema { SQLSchema(tables: tables.map(label), columns: columnNames) }
+
+    public var hasNextPage: Bool { hasMore }
+    private var hasMore = false
+
+    public func connect() async {
+        guard !started else { return }
+        await reconnect()
+    }
+
+    public func reconnect() async {
+        started = true
+        state = .connecting
+        errorMessage = nil
+        await dropService()
+        do {
+            let service = try await connector(config)
+            guard !closed else { return await service.close() }
+            self.service = service
+            state = .ready
+        } catch {
+            state = .failed(message(of: error))
+            return
+        }
+        await loadSchema()
+    }
+
+    public func close() async {
+        closed = true
+        cancel()
+        cancelPreview()
+        await dropService()
+    }
+
+    private func dropService() async {
+        guard let service else { return }
+        self.service = nil
+        link += 1
+        await service.close()
+    }
+
+    /// Runs a request and gives its answer. A server out of reach ends the session, anything else is told.
+    private func attempt<T: Sendable>(stale: () -> Bool = { false }, failed: (String) -> Void,
+                                      _ work: (any ClickHouseService) async throws -> T) async -> T? {
+        guard let service else { return nil }
+        let link = link
+        do {
+            return try await work(service)
+        } catch {
+            guard link == self.link, !closed, !stale() else { return nil }
+            switch error {
+            case CoreError.ConnectionLost, CoreError.Unreachable:
+                await dropService()
+                state = .failed(message(of: error))
+            default:
+                failed(message(of: error))
+            }
+            return nil
+        }
+    }
+
+    private func loadSchema() async {
+        let show: (String) -> Void = { self.errorMessage = $0 }
+        if let found = await attempt(failed: show, { try await $0.tables() }) { tables = found }
+        let sql = "SELECT table, name FROM system.columns WHERE database = currentDatabase() ORDER BY table, position"
+        if let found = await attempt(failed: show, { try await $0.query(sql: sql, id: UUID().uuidString) }) {
+            var names: [String: [String]] = [:]
+            for row in found.rows {
+                if case .text(let table, _) = row.first, case .text(let column, _) = row.last {
+                    names[table, default: []].append(column)
+                }
+            }
+            columnNames = names
+        }
+    }
+
+    private var selected: ChTable? { tables.first { label($0) == table } }
+
+    public func select(table name: String) async {
+        errorMessage = nil
+        table = name
+        if view == .query { view = .data }
+        (preview, columns, page, sortColumn, sortDescending, hasMore) = (nil, [], 0, nil, false, false)
+        await loadPreview(page: 0, sort: nil, descending: false)
+        await loadColumns()
+    }
+
+    public func sort(by column: String) async {
+        await loadPreview(page: 0, sort: column, descending: sortColumn == column && !sortDescending)
+    }
+
+    public func show(page wanted: Int) async {
+        await loadPreview(page: max(wanted, 0), sort: sortColumn, descending: sortDescending)
+    }
+
+    private func loadColumns() async {
+        guard let selected else { return }
+        let asked = table
+        let found = await attempt(stale: { asked != table }, failed: { errorMessage = $0 }) {
+            try await $0.columns(database: selected.database, table: selected.name)
+        }
+        if let found, asked == table { columns = found }
+    }
+
+    public func cancelPreview() {
+        previewAsked += 1
+        isLoading = false
+        if let previewID { service?.cancel(id: previewID) }
+        previewID = nil
+    }
+
+    /// The page and sort shown change only once their rows have come.
+    private func loadPreview(page wanted: Int, sort: String?, descending: Bool) async {
+        cancelPreview()
+        guard let selected else { return }
+        var sql = "SELECT * FROM \(quoted(selected.database)).\(quoted(selected.name))"
+        if let sort {
+            sql += " ORDER BY \(quoted(sort))\(descending ? " DESC" : "")"
+            // Without a last word on ties, rows repeat and go missing from page to page.
+            if selected.engine.contains("MergeTree") { sql += ", _part, _part_offset" }
+        }
+        // One row more than shown says whether there is a next page.
+        sql += " LIMIT \(Self.rowsPerPage + 1) OFFSET \(wanted * Self.rowsPerPage)"
+        let (asked, id) = (previewAsked, UUID().uuidString)
+        previewID = id
+        isLoading = true
+        errorMessage = nil
+        var found = await attempt(stale: { asked != previewAsked }, failed: { errorMessage = $0 }) { [sql] in
+            try await $0.query(sql: sql, id: id)
+        }
+        guard asked == previewAsked else { return }
+        (isLoading, previewID) = (false, nil)
+        guard found != nil else { return }
+        (sortColumn, sortDescending) = (sort, descending)
+        hasMore = (found?.rows.count ?? 0) > Self.rowsPerPage
+        if hasMore { found?.rows.removeLast() }
+        (preview, page) = (found, wanted)
+    }
+
+    private func quoted(_ name: String) -> String {
+        "`\(name.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "`", with: "\\`"))`"
+    }
+
+    /// The statement the cursor is in or just after, or the selected one.
+    public func statement(in sql: String, selection: NSRange) -> String? {
+        queryError = nil
+        let found = statementToRun(sql, selection: selection)
+        queryError = found.problem
+        return found.statement
+    }
+
+    public func run(sql: String, selection: NSRange) async {
+        guard !isRunning, service != nil, let statement = statement(in: sql, selection: selection) else { return }
+        queryAsked += 1
+        let (asked, id) = (queryAsked, UUID().uuidString)
+        queryID = id
+        isRunning = true
+        queryResult = nil
+        onRun?(statement)
+        let found = await attempt(stale: { asked != queryAsked }, failed: { queryError = $0 }) {
+            try await $0.query(sql: statement, id: id)
+        }
+        guard asked == queryAsked else { return }
+        (isRunning, queryID) = (false, nil)
+        queryResult = found
+    }
+
+    public func cancel() {
+        queryAsked += 1
+        isRunning = false
+        if let queryID { service?.cancel(id: queryID) }
+        queryID = nil
+    }
+
+    public func refresh() async {
+        errorMessage = nil
+        await loadSchema()
+        await loadPreview(page: page, sort: sortColumn, descending: sortDescending)
+        await loadColumns()
+    }
+}

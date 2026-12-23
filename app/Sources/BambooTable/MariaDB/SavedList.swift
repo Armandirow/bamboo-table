@@ -3,8 +3,9 @@ import SwiftUI
 
 /// The connection's bookmarks and history. Choosing one puts it in the editor.
 struct SavedList: View {
-    let session: TabSession
     let tabID: UUID
+    /// Puts the chosen statement in the editor.
+    let choose: (String) -> Void
     @Environment(AppModel.self) private var model
     @Environment(\.theme) private var theme
     @State private var search = ""
@@ -78,8 +79,7 @@ struct SavedList: View {
 
     private func row(_ sql: String, @ViewBuilder label: () -> some View) -> some View {
         Button {
-            session.insertion = sql
-            session.mode = .query
+            choose(sql)
         } label: {
             label()
                 .lineLimit(1)

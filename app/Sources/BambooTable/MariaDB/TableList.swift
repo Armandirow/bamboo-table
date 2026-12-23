@@ -20,7 +20,11 @@ struct TableList: View {
                             segments: [("Tables", .tables), ("Saved", .saved)], fills: true)
             switch session.sidebar {
             case .tables: tables
-            case .saved: SavedList(session: session, tabID: tabID)
+            case .saved:
+                SavedList(tabID: tabID) { sql in
+                    session.insertion = sql
+                    session.mode = .query
+                }
             }
         }
         .padding(.vertical, 8)

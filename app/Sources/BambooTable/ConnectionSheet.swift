@@ -34,11 +34,9 @@ struct ConnectionSheet: View {
                 HStack {
                     Button("Test connection") { test() }
                         .buttonStyle(.bambooPlain)
-                        .disabled(testing || draft.portValue == nil || (draft.usesTunnel && !logsIn(draft.engine)) || draft.connection() == nil)
+                        .disabled(testing || draft.portValue == nil || draft.connection() == nil)
                     if testing { ProgressView().controlSize(.small) }
-                    if draft.usesTunnel && !logsIn(draft.engine) {
-                        Text("Tunnel testing is not available for ClickHouse yet").font(.callout).foregroundStyle(.secondary)
-                    } else if let testResult {
+                    if let testResult {
                         Text(testResult).font(.callout).lineLimit(2)
                     }
                     Spacer()
@@ -121,9 +119,7 @@ struct ConnectionSheet: View {
         }
     }
 
-    private func logsIn(_ engine: Engine) -> Bool { engine != .clickhouse }
-
-    /// All but ClickHouse log in, through the tunnel if any; it only has its port checked.
+    /// Logs in, through the tunnel if any.
     private func test() {
         guard let connection = draft.connection() else { return }
         let tested = (draft, password)
@@ -132,22 +128,10 @@ struct ConnectionSheet: View {
         testing = true
         testResult = nil
         Task {
-            let result = logsIn(connection.engine)
-                ? await model.testLogin(connection, password: secret)
-                : await reachability(connection)
+            let result = await model.testLogin(connection, password: secret)
             testing = false
             // The fields may have changed while we waited.
             if tested == (draft, password) { testResult = result }
-        }
-    }
-
-    private func reachability(_ connection: Connection) async -> String {
-        guard let port = UInt16(exactly: connection.port) else { return "Invalid port" }
-        do {
-            let ms = try await checkEndpoint(host: connection.host, port: port, timeoutMs: 5000)
-            return "Reachable (\(ms) ms)"
-        } catch {
-            return message(of: error)
         }
     }
 

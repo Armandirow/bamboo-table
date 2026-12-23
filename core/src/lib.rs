@@ -1,4 +1,7 @@
+pub mod clickhouse;
 pub mod elastic;
+mod http;
+mod relay;
 mod endpoint;
 mod error;
 pub mod mariadb;
