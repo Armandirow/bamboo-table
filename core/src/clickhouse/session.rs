@@ -1,0 +1,298 @@
+//! Reading a ClickHouse server over its HTTP interface.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use reqwest::Client;
+use serde_json::Value;
+use tokio::sync::Notify;
+
+use super::reads;
+use crate::CoreError;
+use crate::http::{self, Route};
+use crate::mariadb::{Cell, ResultColumn};
+use crate::tunnel::TunnelConfig;
+
+/// Bytes read of an answer.
+const ANSWER: usize = 20 * 1_048_576;
+const ROWS: usize = 10_000;
+/// Characters of one value.
+const CELL: usize = 65_536;
+/// Given with every statement, unless the account is already held to reading.
+const LIMITS: [(&str, &str); 6] = [
+    ("readonly", "1"),
+    // So that giving up on an answer stops the work.
+    ("cancel_http_readonly_queries_on_client_close", "1"),
+    ("max_execution_time", "300"),
+    ("max_result_rows", "10001"),
+    ("result_overflow_mode", "break"),
+    ("output_format_json_quote_64bit_integers", "1"),
+];
+
+#[derive(Clone, uniffi::Record)]
+pub struct ClickHouseConfig {
+    pub host: String,
+    pub port: u16,
+    pub user: Option<String>,
+    pub password: Option<String>,
+    pub database: Option<String>,
+    pub tls: bool,
+    pub tunnel: Option<TunnelConfig>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ChTable {
+    pub database: String,
+    pub name: String,
+    pub engine: String,
+    /// Unknown for views and the like.
+    pub rows: Option<u64>,
+    pub bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ChColumn {
+    pub name: String,
+    pub kind: String,
+    /// Part of the sorting key.
+    pub key: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ChAnswer {
+    pub columns: Vec<ResultColumn>,
+    pub rows: Vec<Vec<Cell>>,
+    /// There was more than the limit.
+    pub capped: bool,
+    pub elapsed_ms: u64,
+    pub rows_read: u64,
+    pub bytes_read: u64,
+}
+
+#[derive(uniffi::Object)]
+pub struct ClickHouseSession {
+    client: Client,
+    route: Route,
+    database: String,
+    /// Empty when the account's own profile already refuses writes and any setting.
+    limits: &'static [(&'static str, &'static str)],
+    version: String,
+    running: Mutex<HashMap<String, Arc<Notify>>>,
+    ids: AtomicU64,
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl ClickHouseSession {
+    #[uniffi::constructor]
+    pub async fn connect(config: ClickHouseConfig) -> Result<Arc<Self>, CoreError> {
+        let (mut builder, route) = http::open(&config.host, config.port, config.tls, &config.tunnel).await?;
+        // The server's own limit, with room for the answer to travel.
+        builder = builder.timeout(Duration::from_secs(330));
+        let user = config.user.as_deref().filter(|u| !u.is_empty()).unwrap_or("default");
+        let password = config.password.as_deref().unwrap_or_default();
+        builder = builder.default_headers(http::secret_headers(&[
+            ("x-clickhouse-user", user),
+            ("x-clickhouse-key", password),
+        ])?);
+        let mut session = Self {
+            client: builder.build().map_err(|e| database(e.to_string()))?,
+            route,
+            database: config.database.filter(|d| !d.is_empty()).unwrap_or_else(|| "default".into()),
+            limits: &LIMITS,
+            version: String::new(),
+            running: Mutex::default(),
+            ids: AtomicU64::new(0),
+        };
+        let hello = "SELECT version(), getSetting('readonly')";
+        let answer = match session.send(hello, &[], None).await {
+            Err(CoreError::Database { message }) if message.contains("(READONLY)") => {
+                session.limits = &[];
+                session.send(hello, &[], None).await?
+            }
+            other => other?,
+        };
+        let first = |column: usize| match answer.rows.first().and_then(|row| row.get(column)) {
+            Some(Cell::Text { value, .. }) => value.clone(),
+            _ => String::new(),
+        };
+        // Never go on if the server would let a statement write.
+        if first(1) == "0" {
+            return Err(database("The server did not accept read-only mode".into()));
+        }
+        session.version = first(0);
+        Ok(Arc::new(session))
+    }
+
+    pub fn version(&self) -> String {
+        self.version.clone()
+    }
+
+    pub async fn tables(&self) -> Result<Vec<ChTable>, CoreError> {
+        let sql = "SELECT database, name, engine, total_rows, total_bytes FROM system.tables \
+                   WHERE database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA') \
+                   ORDER BY database, name";
+        let answer = self.send(sql, &[], None).await?;
+        Ok(answer
+            .rows
+            .iter()
+            .map(|row| ChTable {
+                database: text(row, 0),
+                name: text(row, 1),
+                engine: text(row, 2),
+                rows: text(row, 3).parse().ok(),
+                bytes: text(row, 4).parse().ok(),
+            })
+            .collect())
+    }
+
+    pub async fn columns(&self, database: String, table: String) -> Result<Vec<ChColumn>, CoreError> {
+        let sql = "SELECT name, type, is_in_sorting_key FROM system.columns \
+                   WHERE database = {db:String} AND table = {t:String} ORDER BY position";
+        let answer = self.send(sql, &[("param_db", &database), ("param_t", &table)], None).await?;
+        Ok(answer
+            .rows
+            .iter()
+            .map(|row| ChColumn { name: text(row, 0), kind: text(row, 1), key: text(row, 2) == "1" })
+            .collect())
+    }
+
+    /// One statement that reads. `id` names it to `cancel`.
+    pub async fn query(&self, sql: String, id: String) -> Result<ChAnswer, CoreError> {
+        if !reads(&sql) {
+            return Err(CoreError::InvalidInput {
+                message: "BambooTable only reads ClickHouse: SELECT, WITH, SHOW, DESCRIBE, EXPLAIN or EXISTS".into(),
+            });
+        }
+        let stop = self.stop(&id);
+        let answer = tokio::select! {
+            answer = self.send(&sql, &[], Some(&id)) => answer,
+            // Dropping the request closes the connection, and the server stops.
+            _ = stop.notified() => Err(database("Cancelled".into())),
+        };
+        self.running.lock().unwrap().remove(&id);
+        answer
+    }
+
+    /// Also works just before the statement of that id has started.
+    pub fn cancel(&self, id: String) {
+        self.stop(&id).notify_one();
+    }
+}
+
+impl ClickHouseSession {
+    fn stop(&self, id: &str) -> Arc<Notify> {
+        self.running.lock().unwrap().entry(id.to_string()).or_default().clone()
+    }
+
+    async fn send(&self, sql: &str, extra: &[(&str, &str)], id: Option<&str>) -> Result<ChAnswer, CoreError> {
+        let mut parameters = vec![("database", self.database.as_str()), ("default_format", "JSONCompact")];
+        parameters.extend_from_slice(self.limits);
+        parameters.extend_from_slice(extra);
+        // The server wants ids of its own never to repeat while running.
+        let unique = id.map(|id| format!("{id}-{}", self.ids.fetch_add(1, Ordering::Relaxed)));
+        if let Some(unique) = &unique {
+            parameters.push(("query_id", unique));
+        }
+        let url = reqwest::Url::parse_with_params(&format!("{}/", self.route.base), &parameters)
+            .map_err(|e| database(e.to_string()))?;
+        let request = self.client.post(url).body(sql.to_string());
+        let (status, bytes, cut) = http::send(request, ANSWER).await?;
+        if status != 200 {
+            let message = String::from_utf8_lossy(&bytes).trim().to_string();
+            return Err(match status {
+                401 | 403 => CoreError::Auth { message },
+                _ if message.contains("AUTHENTICATION_FAILED") => CoreError::Auth { message },
+                _ if message.is_empty() => database(format!("The server answered {status}")),
+                _ => database(message),
+            });
+        }
+        if cut {
+            return Err(database("The answer is over 20 MB. Ask for fewer rows or columns.".into()));
+        }
+        answer(&bytes)
+    }
+}
+
+fn answer(bytes: &[u8]) -> Result<ChAnswer, CoreError> {
+    let parsed: Option<Value> = serde_json::from_slice(bytes).ok();
+    let Some(parsed) = parsed.as_ref().filter(|p| p["meta"].is_array()) else {
+        let text = String::from_utf8_lossy(bytes);
+        // A failure after the answer has begun comes inside it.
+        if let Some(at) = text.find("Code: ").filter(|at| text[*at..].contains("DB::Exception")) {
+            return Err(database(text[at..].trim().to_string()));
+        }
+        // The statement asked for a format of its own.
+        let mut rows: Vec<Vec<Cell>> = text.lines().take(ROWS + 1).map(|l| vec![cell_of(l.to_string())]).collect();
+        let capped = rows.len() > ROWS;
+        rows.truncate(ROWS);
+        let columns = vec![ResultColumn { name: "output".into(), type_name: "String".into(), source: None }];
+        return Ok(ChAnswer { columns, rows, capped, elapsed_ms: 0, rows_read: 0, bytes_read: 0 });
+    };
+    if let Some(message) = parsed["exception"].as_str() {
+        return Err(database(message.to_string()));
+    }
+    let named = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    let columns = parsed["meta"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| ResultColumn { name: named(&m["name"]), type_name: named(&m["type"]), source: None })
+        .collect();
+    let data = parsed["data"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let rows = data
+        .iter()
+        .take(ROWS)
+        .map(|row| {
+            row.as_array()
+                .into_iter()
+                .flatten()
+                .map(|value| match value {
+                    Value::Null => Cell::Null,
+                    Value::String(text) => cell_of(text.clone()),
+                    other => cell_of(other.to_string()),
+                })
+                .collect()
+        })
+        .collect();
+    let statistics = &parsed["statistics"];
+    let counted = |value: &Value| value.as_u64().or_else(|| value.as_str()?.parse().ok()).unwrap_or(0);
+    Ok(ChAnswer {
+        columns,
+        rows,
+        capped: data.len() > ROWS,
+        elapsed_ms: (statistics["elapsed"].as_f64().unwrap_or(0.0) * 1000.0) as u64,
+        rows_read: counted(&statistics["rows_read"]),
+        bytes_read: counted(&statistics["bytes_read"]),
+    })
+}
+
+fn cell_of(mut value: String) -> Cell {
+    let end = value.char_indices().nth(CELL).map(|(end, _)| end);
+    if let Some(end) = end {
+        value.truncate(end);
+    }
+    Cell::Text { value, truncated: end.is_some() }
+}
+
+fn text(row: &[Cell], column: usize) -> String {
+    match row.get(column) {
+        Some(Cell::Text { value, .. }) => value.clone(),
+        _ => String::new(),
+    }
+}
+
+fn database(message: String) -> CoreError {
+    CoreError::Database { message }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    #[test]
+    fn a_failure_after_the_rows_began_is_an_error() {
+        let broken = b"{\"meta\":[{\"name\":\"n\",\"type\":\"UInt8\"}],\"data\":[[1],\nCode: 395. DB::Exception: late. (X)";
+        let failed = super::answer(broken).unwrap_err();
+        assert!(failed.to_string().contains("late"), "{failed}");
+    }
+}

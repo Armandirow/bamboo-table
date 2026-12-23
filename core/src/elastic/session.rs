@@ -3,17 +3,16 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
-use reqwest::{Client, Method, Proxy, redirect};
+use reqwest::header::CONTENT_TYPE;
+use reqwest::{Client, Method};
 use serde_json::{Value, json};
 
 use super::guard::allowed_query;
-use super::relay::{Relay, relay};
 use super::allowed;
 use crate::CoreError;
-use crate::tunnel::{Tunnel, TunnelConfig, open_tunnel};
+use crate::http::{self, Route};
+use crate::tunnel::TunnelConfig;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Bytes read of an answer.
 const ANSWER: usize = 5 * 1_048_576;
@@ -83,62 +82,25 @@ pub struct EsResponse {
 #[derive(uniffi::Object)]
 pub struct ElasticSession {
     client: Client,
-    base: String,
+    route: Route,
     version: String,
-    _tunnel: Option<Arc<Tunnel>>,
-    _relay: Option<Relay>,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
 impl ElasticSession {
     #[uniffi::constructor]
     pub async fn connect(config: ElasticConfig) -> Result<Arc<Self>, CoreError> {
-        let tunnel = match &config.tunnel {
-            Some(cfg) => Some(open_tunnel(cfg, &config.host, config.port).await?),
-            None => None,
-        };
-        let name = config.host.trim().to_string();
-        let mut builder = Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
-            // A redirect could take the password elsewhere.
-            .redirect(redirect::Policy::none())
-            .no_proxy();
-        // IPv6 addresses go in brackets in a URL.
-        let shown = if name.contains(':') { format!("[{name}]") } else { name };
-        let mut through = None;
-        let (host, port) = match &tunnel {
-            None => (shown, config.port),
-            // TLS must check the server's own name or address, not the tunnel's end.
-            Some(t) if config.tls => {
-                let relay = relay(t.local_port()).await.map_err(|e| database(e.to_string()))?;
-                let proxy = Proxy::https(format!("http://127.0.0.1:{}", relay.port))
-                    .map_err(|e| database(e.to_string()))?;
-                builder = builder.proxy(proxy);
-                through = Some(relay);
-                (shown, config.port)
-            }
-            Some(t) => ("127.0.0.1".to_string(), t.local_port()),
-        };
+        let (mut builder, route) = http::open(&config.host, config.port, config.tls, &config.tunnel).await?;
+        builder = builder.timeout(REQUEST_TIMEOUT);
         if let Some(secret) = config.password.as_deref().filter(|p| !p.is_empty()) {
             let value = match config.user.as_deref().filter(|u| !u.is_empty()) {
                 Some(user) => format!("Basic {}", base64(format!("{user}:{secret}").as_bytes())),
                 None => format!("ApiKey {secret}"),
             };
-            let mut value = HeaderValue::from_str(&value)
-                .map_err(|_| CoreError::InvalidInput { message: "The password or API key is not valid".into() })?;
-            value.set_sensitive(true);
-            builder = builder.default_headers([(AUTHORIZATION, value)].into_iter().collect());
+            builder = builder.default_headers(http::secret_headers(&[("authorization", &value)])?);
         }
         let client = builder.build().map_err(|e| database(e.to_string()))?;
-        let scheme = if config.tls { "https" } else { "http" };
-        let mut session = Self {
-            client,
-            base: format!("{scheme}://{host}:{port}"),
-            version: "unknown".into(),
-            _tunnel: tunnel,
-            _relay: through,
-        };
+        let mut session = Self { client, route, version: "unknown".into() };
         let (status, bytes, _) = session.send(Method::GET, "", None, LIST).await?;
         // An account may read indices without being allowed to ask about the server.
         if status != 403 {
@@ -280,22 +242,11 @@ impl ElasticSession {
         body: Option<String>,
         limit: usize,
     ) -> Result<(u16, Vec<u8>, bool), CoreError> {
-        let mut request = self.client.request(method, format!("{}/{path}", self.base));
+        let mut request = self.client.request(method, format!("{}/{path}", self.route.base));
         if let Some(body) = body {
             request = request.header(CONTENT_TYPE, "application/json").body(body);
         }
-        let mut answer = request.send().await.map_err(failure)?;
-        let status = answer.status().as_u16();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = answer.chunk().await.map_err(failure)? {
-            let room = limit - bytes.len();
-            if chunk.len() > room {
-                bytes.extend_from_slice(&chunk[..room]);
-                return Ok((status, bytes, true));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok((status, bytes, false))
+        http::send(request, limit).await
     }
 
     /// The app's own requests: anything but success is an error.
@@ -460,23 +411,6 @@ fn base64(bytes: &[u8]) -> String {
             })
         })
         .collect()
-}
-
-fn failure(error: reqwest::Error) -> CoreError {
-    // The source says why; the error itself only says that sending failed.
-    let mut message = error.to_string();
-    let mut cause = std::error::Error::source(&error);
-    while let Some(next) = cause {
-        message = next.to_string();
-        cause = next.source();
-    }
-    if error.is_timeout() {
-        CoreError::Timeout
-    } else if error.is_connect() {
-        CoreError::Unreachable { message }
-    } else {
-        CoreError::ConnectionLost { message }
-    }
 }
 
 fn database(message: String) -> CoreError {

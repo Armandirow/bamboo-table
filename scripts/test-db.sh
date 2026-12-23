@@ -11,6 +11,7 @@ password=bamboo-test-pw
 ssh=bambootable-test-sshd
 redis=bambootable-test-redis
 es=bambootable-test-es
+ch=bambootable-test-clickhouse
 keys="$root/core/target/test-ssh"
 
 up_ssh() {
@@ -78,6 +79,27 @@ up_es() {
     ecurl '_security/user/reader' -f -X PUT -d '{"password":"reader-pw","roles":["bamboo_reader"]}' >/dev/null
 }
 
+# `reader` may only read by profile (readonly=1); `default` may do anything, to prove the app cannot.
+up_ch() {
+    if ! docker inspect "$ch" >/dev/null 2>&1; then
+        docker run -d --name "$ch" --network "$net" -p 127.0.0.1:38123:8123 --ulimit nofile=262144:262144 \
+            -e CLICKHOUSE_PASSWORD="$password" -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 clickhouse:lts >/dev/null
+    else
+        docker start "$ch" >/dev/null
+    fi
+    for _ in $(seq 60); do
+        chq 'SELECT 1' >/dev/null 2>&1 && break
+        sleep 1
+    done
+    chq "CREATE USER IF NOT EXISTS reader IDENTIFIED BY 'reader-pw' SETTINGS readonly = 1"
+    chq 'GRANT SELECT, SHOW ON *.* TO reader'
+}
+
+chq() {
+    curl -sf "http://127.0.0.1:38123/" -H "X-ClickHouse-User: default" -H "X-ClickHouse-Key: $password" \
+        --data-binary "$1"
+}
+
 ecurl() {
     curl -s -u "elastic:$password" -H 'Content-Type: application/json' "http://127.0.0.1:39200/$1" "${@:2}"
 }
@@ -97,6 +119,7 @@ up() {
     up_ssh
     up_redis
     up_es
+    up_ch
     # TCP only answers once the real server, not the init one, is up.
     for _ in $(seq 60); do
         docker exec "$db" mariadb --protocol=tcp -h127.0.0.1 -uroot -p"$password" -e 'select 1' >/dev/null 2>&1 && return 0
@@ -110,7 +133,7 @@ case "${1:-}" in
     up) up ;;
     test) up; cd "$root/core" && cargo test "${@:2}" -- --include-ignored --test-threads=4 ;;
     down)
-        docker rm -f "$db" "$ssh" "$redis" "$es" >/dev/null 2>&1 || true
+        docker rm -f "$db" "$ssh" "$redis" "$es" "$ch" >/dev/null 2>&1 || true
         docker network rm "$net" >/dev/null 2>&1 || true
         ;;
     *) echo "usage: $0 up|test|down" >&2; exit 2 ;;
