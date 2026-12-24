@@ -21,9 +21,10 @@ extension EnvironmentValues {
 
 let showsRowKey = "showsRowDetails"
 
-/// A grid with the selected row's fields beside it.
+/// A grid with the selected row beside it.
 struct RowSplit<Grid: View>: View {
     let fields: [RowField]
+    @Binding var part: RowPart
     var backlinks: [Backlink] = []
     /// Follows a link that stays in this connection. Nil when there are none.
     var follow: (@MainActor (RowField, ColumnLink) -> Void)?
@@ -36,8 +37,9 @@ struct RowSplit<Grid: View>: View {
             grid.frame(minWidth: 120, maxWidth: .infinity)
             if shows, !fields.isEmpty {
                 BambooRule(vertical: true)
-                RowPanel(fields: fields, backlinks: backlinks, follow: follow, openBacklink: openBacklink) { shows = false }
-                    .frame(width: 290)
+                RowPanel(fields: fields, part: $part, backlinks: backlinks, follow: follow,
+                         openBacklink: openBacklink) { shows = false }
+                    .frame(width: 300)
             }
         }
     }
@@ -45,61 +47,98 @@ struct RowSplit<Grid: View>: View {
 
 struct RowPanel: View {
     let fields: [RowField]
+    @Binding var part: RowPart
     var backlinks: [Backlink] = []
     var follow: (@MainActor (RowField, ColumnLink) -> Void)?
     var openBacklink: @MainActor (Backlink, String) -> Void = { _, _ in }
     let close: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Row").fontWeight(.semibold)
-                Spacer()
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                BambooSegmented(label: "Row", selection: $part,
+                                segments: [("Row details", .details), ("Linked items", .links)], fills: true)
                 Button(action: close) { Image(systemName: "xmark") }
                     .buttonStyle(.plain)
-                    .help("Hide row details (⇧⌘I shows them again)")
-                    .accessibilityLabel("Hide row details")
+                    .help("Hide the row (⇧⌘I shows it again)")
+                    .accessibilityLabel("Hide the row")
             }
-            ScrollView {
-                RowFieldList(fields: fields, follow: follow)
-                linkedFrom
+            // Apart, so that each part starts at its top.
+            switch part {
+            case .details: ScrollView { RowFieldList(fields: fields, showsLinks: false) }
+            case .links: ScrollView { LinkedItems(fields: fields, backlinks: backlinks, follow: follow, openBacklink: openBacklink) }
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
     }
+}
 
-    /// The rows elsewhere that link to this one.
-    @ViewBuilder private var linkedFrom: some View {
+/// The rows this one links to, then those that link to it. Each is read as it comes into view.
+struct LinkedItems: View {
+    let fields: [RowField]
+    let backlinks: [Backlink]
+    var follow: (@MainActor (RowField, ColumnLink) -> Void)?
+    var openBacklink: @MainActor (Backlink, String) -> Void
+    @Environment(\.rowContext) private var context
+
+    var body: some View {
+        let linked = fields.compactMap { field -> (field: RowField, link: ColumnLink, value: String)? in
+            guard let link = field.link, let text = field.text, link.connectionID != nil || follow != nil else { return nil }
+            return (field, link, text)
+        }
         let known = backlinks.compactMap { link in
             fields.first { $0.column.lowercased() == link.key.lowercased() }?.text.map { (link: link, value: $0) }
         }
-        if !known.isEmpty {
-            LazyVStack(alignment: .leading, spacing: 6) {
-                Text("Linked from").font(.caption.bold()).foregroundStyle(.secondary)
-                ForEach(known, id: \.link) { entry in
-                    LinkPreview(title: "\(entry.link.table) · \(entry.link.column)", database: fields.first?.database,
-                                table: entry.link.table, column: entry.link.column, value: entry.value, limit: 5,
-                                follow: follow) { openBacklink(entry.link, entry.value) }
+        LazyVStack(alignment: .leading, spacing: 10) {
+            ForEach(linked, id: \.field.id) { item in
+                LinkPreview(title: item.link.table, detail: "\(item.field.column) \(item.value)", database: item.field.database,
+                            table: item.link.table, column: item.link.key, value: item.value, limit: 1, startsOpen: true,
+                            readsHere: item.link.connectionID == nil, follow: follow) {
+                    if let id = item.link.connectionID {
+                        context.openRows(id, item.link, item.value)
+                    } else {
+                        follow?(item.field, item.link)
+                    }
+                }
+                // Two columns can lead to the same table.
+                .environment(\.linkPath, "/\(item.field.column)")
+            }
+            if !known.isEmpty {
+                Text("Linked from").font(.caption.bold()).foregroundStyle(.secondary).padding(.top, linked.isEmpty ? 0 : 6)
+                ForEach(known, id: \.link) { item in
+                    LinkPreview(title: item.link.table, detail: item.link.column, database: fields.first?.database,
+                                table: item.link.table, column: item.link.column, value: item.value, limit: 5,
+                                startsOpen: true, follow: follow) { openBacklink(item.link, item.value) }
+                        .environment(\.linkPath, "from/\(item.link.column)")
                 }
             }
-            .padding(.bottom, 8)
+            if linked.isEmpty, known.isEmpty {
+                Text("Nothing is linked to this row. Links are set on the Data page of the connection.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
         }
+        .padding(.bottom, 8)
     }
 }
 
 /// A link that opens in place: the rows it leads to, read only once it is opened.
 struct LinkPreview: View {
     let title: String
+    /// What the link goes through.
+    var detail = ""
     let database: String?
     let table: String
     let column: String
     let value: String
     let limit: Int
+    var startsOpen = false
+    /// False for a table of another connection, which can only be opened.
+    var readsHere = true
     var follow: (@MainActor (RowField, ColumnLink) -> Void)?
     /// Shows the rows in the grid.
     let open: @MainActor () -> Void
-    @Environment(\.linkSession) private var session
+    @Environment(\.linkSession) private var linkSession
     @Environment(\.linkPath) private var path
     @Environment(\.rowContext) private var context
     @Environment(\.theme) private var theme
@@ -115,7 +154,17 @@ struct LinkPreview: View {
     }
 
     private var key: String { "\(path)/\(title)" }
-    private var isOpen: Bool { session?.openLinks.contains(key) == true }
+    private var session: TabSession? { readsHere ? linkSession : nil }
+    private var isOpen: Bool { session.map { $0.toggledLinks.contains(key) != startsOpen } ?? false }
+    /// Said in a word beside the title: with many tables, a box for each empty one would hide the others.
+    private var nothing: (word: String, why: String)? {
+        guard isOpen, let answer, answer.wanted == wanted else { return nil }
+        return switch answer.result {
+        case .success(let peek): peek.rows.isEmpty ? ("none", "No row of \(table) holds it") : nil
+        case .failure(let error as PeekProblem) where error.isUnindexed: ("no index", message(of: error))
+        case .failure: nil
+        }
+    }
     private var wanted: Wanted? {
         isOpen ? Wanted(database: database, place: "\(table).\(column)", value: value, loads: session?.loads ?? 0) : nil
     }
@@ -125,25 +174,32 @@ struct LinkPreview: View {
             HStack(spacing: 6) {
                 if let session {
                     Button {
-                        if isOpen { session.openLinks.remove(key) } else { session.openLinks.insert(key) }
+                        session.toggledLinks.formSymmetricDifference([key])
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: isOpen ? "chevron.down" : "chevron.right").font(.caption.bold()).frame(width: 10)
-                            Text(title).lineLimit(1).truncationMode(.middle)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(title).lineLimit(1).truncationMode(.middle)
+                                if !detail.isEmpty {
+                                    Text(detail).font(.caption).foregroundStyle(Color(theme.dim)).lineLimit(1).truncationMode(.middle)
+                                }
+                            }
                         }
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(isOpen ? "Hide \(title)" : "Show \(title)")
                     Spacer(minLength: 4)
+                    if let nothing { Text(nothing.word).font(.callout).foregroundStyle(Color(theme.dim)).help(nothing.why) }
                     Button("Open →", action: open).buttonStyle(.plain).font(.callout).fixedSize()
                 } else {
                     Button("→ \(title)", action: open).buttonStyle(.plain)
+                    Text(detail).font(.caption).foregroundStyle(Color(theme.dim)).lineLimit(1).truncationMode(.middle)
                 }
             }
             .foregroundStyle(Color(theme.accent))
             .help("The rows of \(table) where \(column) is \(value.prefix(80))")
-            if isOpen {
+            if isOpen, nothing == nil {
                 found
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
@@ -174,8 +230,6 @@ struct LinkPreview: View {
             switch answer.result {
             case .failure(let error):
                 Text(message(of: error)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-            case .success(let peek) where peek.rows.isEmpty:
-                Text("No row").font(.callout).foregroundStyle(.secondary)
             case .success(let peek):
                 rows(peek)
             }
@@ -193,15 +247,17 @@ struct LinkPreview: View {
                 if index > 0 { BambooRule() }
                 RowFieldList(fields: showsAll ? all[index] : short[index], follow: follow)
             }
-            HStack {
-                if hidden {
-                    Button(showsAll ? "Fewer fields" : "All \(peek.columns.count) fields") { showsAll.toggle() }
-                        .buttonStyle(.plain).foregroundStyle(Color(theme.accent))
+            if hidden || peek.hasMore {
+                HStack {
+                    if hidden {
+                        Button(showsAll ? "Fewer fields" : "All \(peek.columns.count) fields") { showsAll.toggle() }
+                            .buttonStyle(.plain).foregroundStyle(Color(theme.accent))
+                    }
+                    Spacer()
+                    if peek.hasMore { Text("First \(peek.rows.count) rows").foregroundStyle(.secondary) }
                 }
-                Spacer()
-                if peek.hasMore { Text("First \(peek.rows.count) rows").foregroundStyle(.secondary) }
+                .font(.callout)
             }
-            .font(.callout)
         }
     }
 }
@@ -209,6 +265,7 @@ struct LinkPreview: View {
 /// Each field under its name: text as it is, JSON indented, and what a code or a time stands for.
 struct RowFieldList: View {
     let fields: [RowField]
+    var showsLinks = true
     var follow: (@MainActor (RowField, ColumnLink) -> Void)?
     @Environment(\.theme) private var theme
     @Environment(\.rowContext) private var context
@@ -225,7 +282,7 @@ struct RowFieldList: View {
                         if field.isPending { Text("not written").font(.caption).foregroundStyle(.orange) }
                     }
                     value(field)
-                    if let link = field.link, let text = field.text { linkButton(field, link, text) }
+                    if showsLinks, let link = field.link, let text = field.text { linkButton(field, link, text) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contextMenu {

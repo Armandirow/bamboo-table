@@ -39,11 +39,10 @@ private let cells = [cell("81"), cell("48213"), cell("2"), cell("1766570400"), c
     let fields = rowFields(columns: columns, cells: cells, table: "mails", hints: hints)
     let result = QueryResult(columns: columns, rows: [cells], capped: false, affectedRows: 0, elapsedMs: 0,
                              target: .readOnly(reason: ""))
-    let text = try drawn(RowSplit(fields: fields, backlinks: [Backlink(table: "logs", column: "mailId", key: "id")],
-                                  follow: { _, _ in }) {
+    let text = try drawn(RowSplit(fields: fields, part: .constant(.details)) {
         DataGrid(result: result, names: columns.map { hints.names(column: $0.name, table: nil) })
     }, "row")
-    for expected in ["Auth_users", "delivered", "2025", "source", "Linked from"] {
+    for expected in ["Row details", "Linked items", "delivered", "2025", "source"] {
         #expect(text.contains(expected), "\(expected) in:\n\(text)")
     }
 }
@@ -56,7 +55,7 @@ private let cells = [cell("81"), cell("48213"), cell("2"), cell("1766570400"), c
                     target: .readOnly(reason: ""))
     }
     var told: [[Cell]?] = []
-    var grid = DataGrid(result: result(["1", "2", "3"]), onRow: { told.append($0) })
+    var grid = DataGrid(result: result(["1", "2", "3"]), onRow: { cells, _ in told.append(cells) })
     let coordinator = GridCoordinator(grid)
     let scroll = DataGrid.makeScrollView(coordinator)
     coordinator.update(to: grid)
@@ -65,7 +64,7 @@ private let cells = [cell("81"), cell("48213"), cell("2"), cell("1766570400"), c
     try await Task.sleep(for: .milliseconds(50))
     // Nothing first, in case another grid left a row behind.
     #expect(told == [nil, [cell("1")]])
-    grid = DataGrid(result: result(["3", "2", "1"]), onRow: { told.append($0) })
+    grid = DataGrid(result: result(["3", "2", "1"]), onRow: { cells, _ in told.append(cells) })
     coordinator.update(to: grid)
     try await Task.sleep(for: .milliseconds(50))
     #expect(table.selectedRow == 2 && told.count == 2)
@@ -155,17 +154,18 @@ private struct UsersMaria: MariaService {
     func close() async {}
 }
 
-/// A link opened in the panel shows the row it leads to, without leaving the table.
-@Test @MainActor func aLinkOpensInsideThePanel() async throws {
+/// Linked items show the rows they lead to by themselves, without leaving the table.
+@Test @MainActor func linkedItemsAreReadIntoThePanel() async throws {
     let config = MariaConfig(host: "h", port: 1, user: "u", password: nil, database: "shop", tls: false, tunnel: nil)
     let session = TabSession(config: config, connector: { _ in UsersMaria() }, levels: { .careful })
     await session.connect()
     await session.select(table: "mails")
     let content = try #require(session.content)
     let fields = rowFields(columns: content.columns, cells: content.rows[0], hints: hints)
-    session.openLinks = ["/userId/Auth_users"]
     let theme = Theme(dark: true, accentHex: nil)
-    let host = NSHostingView(rootView: RowPanel(fields: fields, follow: { _, _ in }, close: {})
+    let host = NSHostingView(rootView: RowPanel(fields: fields, part: .constant(.links),
+                                                backlinks: [Backlink(table: "logs", column: "mailId", key: "id")],
+                                                follow: { _, _ in }, close: {})
         .frame(width: 290, height: 560).background(Color(theme.background))
         .environment(\.linkSession, session).environment(\.rowContext, RowContext(hints: hints)).environment(\.theme, theme)
         .foregroundStyle(Color(theme.text), Color(theme.dim)).environment(\.colorScheme, .dark))
@@ -184,8 +184,56 @@ private struct UsersMaria: MariaService {
         host.cacheDisplay(in: host.bounds, to: bitmap)
         try bitmap.representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: "peek.png"))
     }
-    for expected in ["ana@example", "All 6 fields", "Open"] { #expect(text.contains(expected), "\(expected) in:\n\(text)") }
+    for expected in ["ana@example", "All 6 fields", "Open", "Linked from", "logs"] { #expect(text.contains(expected), "\(expected) in:\n\(text)") }
     #expect(session.table == "mails")
+}
+
+/// A click on a line is a step; going back selects the line before it, and the keyboard adds no step.
+@Test @MainActor func clickedLinesAreGoneBackTo() async throws {
+    let columns = [ResultColumn(name: "id", typeName: "long", source: nil)]
+    let result = QueryResult(columns: columns, rows: ["1", "2", "3"].map { [cell($0)] }, capped: false, affectedRows: 0,
+                             elapsedMs: 0, target: .readOnly(reason: ""))
+    let config = MariaConfig(host: "h", port: 1, user: "u", password: nil, database: "shop", tls: false, tunnel: nil)
+    let session = TabSession(config: config, connector: { _ in UsersMaria() }, levels: { .careful })
+    await session.connect()
+    await session.select(table: "mails")
+    func grid() -> DataGrid {
+        DataGrid(result: result, onRow: { session.select(row: $0, clicked: $1) }, wanted: session.wantedRow)
+    }
+    let coordinator = GridCoordinator(grid())
+    let scroll = DataGrid.makeScrollView(coordinator)
+    let table = try #require(scroll.documentView as? GridTableView)
+    func update() async throws {
+        coordinator.update(to: grid())
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    func click(_ row: Int) async throws {
+        // What `mouseDown` does around the table's own; the real one waits for a mouse no test has.
+        coordinator.clicking = true
+        table.selectRowIndexes([row], byExtendingSelection: false)
+        coordinator.clicking = false
+        try await update()
+    }
+    try await update()
+    try await click(0)
+    #expect(session.selectedRow == [cell("1")] && session.canGoBack)
+    session.rowPart = .links
+    try await click(1)
+    session.rowPart = .details
+    table.selectRowIndexes([2], byExtendingSelection: false)
+    try await update()
+    #expect(session.selectedRow == [cell("3")])
+    let loads = session.loads
+    await session.goBack()
+    try await update()
+    #expect(table.selectedRow == 0 && session.selectedRow == [cell("1")] && session.rowPart == .links && session.wantedRow == nil)
+    await session.goForward()
+    try await update()
+    #expect(table.selectedRow == 2 && session.rowPart == .details && !session.canGoForward)
+    await session.goBack()
+    await session.goBack()
+    try await update()
+    #expect(table.selectedRow == -1 && session.selectedRow == nil && !session.canGoBack && session.loads == loads)
 }
 
 @Test @MainActor func commandArrowsLeaveTypingAlone() throws {

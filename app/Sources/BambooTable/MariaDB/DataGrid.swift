@@ -28,7 +28,10 @@ struct DataGrid: NSViewRepresentable {
     /// The row to highlight, for a grid that reports its selection.
     var selected: Int?
     /// Told the row when just one that is on the server is selected, else nil. Follows it when rows move.
-    var onRow: (@MainActor ([Cell]?) -> Void)?
+    /// The flag says whether the user clicked it.
+    var onRow: (@MainActor ([Cell]?, Bool) -> Void)?
+    /// A row to select once, by its key.
+    var wanted: WantedRow?
     /// What the codes in a column stand for, by column.
     var names: [[String: String]] = []
 
@@ -83,6 +86,12 @@ class GridTableView: NSTableView {
 
     @objc func copy(_ sender: Any?) { coordinator?.copySelection() }
 
+    override func mouseDown(with event: NSEvent) {
+        coordinator?.clicking = true
+        super.mouseDown(with: event)
+        coordinator?.clicking = false
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // By character, for keyboards that are not QWERTY.
         guard window?.firstResponder === self,
@@ -128,6 +137,8 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private var selecting = false
     /// Nil until something was told: a new grid takes back what an earlier one said.
     private var told: [Cell]??
+    /// The mouse is choosing rows.
+    var clicking = false
     private static let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
 
     init(_ grid: DataGrid) {
@@ -137,6 +148,7 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     func update(to new: DataGrid) {
         redraw(to: new)
+        selectWanted()
         tellRow()
         guard let table, new.onSelect != nil, table.selectedRow != new.selected ?? -1 else { return }
         selecting = true
@@ -214,6 +226,18 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         tellRow()
     }
 
+    private func selectWanted() {
+        guard let wanted = grid.wanted, let table else { return }
+        let key = wanted.cells.map { identity(.existing($0)) }
+        let index = key.flatMap { key in rows.firstIndex { identity($0) == key } }
+        selecting = true
+        table.selectRowIndexes(index.map { [$0] } ?? [], byExtendingSelection: false)
+        selecting = false
+        if let index { table.scrollRowToVisible(index) }
+        // Answered even when that row was selected already.
+        told = nil
+    }
+
     private func tellRow() {
         guard grid.onRow != nil, let table else { return }
         var row: [Cell]?
@@ -222,7 +246,8 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         guard told != .some(row) else { return }
         told = .some(row)
         // Not while a view is being updated.
-        DispatchQueue.main.async { [weak self] in self?.grid.onRow?(row) }
+        let clicked = clicking
+        DispatchQueue.main.async { [weak self] in self?.grid.onRow?(row, clicked) }
     }
 
     private func codeName(_ cell: String, in column: Int) -> String? {

@@ -14,6 +14,7 @@ struct ClickHouseQueryView: View {
     @State private var name = ""
     @State private var copyNote: String?
     @State private var row: [Cell]?
+    @State private var part = RowPart.details
     @Environment(\.rowContext) private var context
 
     private var text: Binding<String> {
@@ -82,8 +83,9 @@ struct ClickHouseQueryView: View {
                 if session.showsChart {
                     ResultChart(result: result)
                 } else {
-                    RowSplit(fields: row.map { rowFields(columns: result.columns, cells: $0, hints: context.hints) } ?? []) {
-                        DataGrid(result: result.grid, theme: theme, notify: { copyNote = $0 }, onRow: { row = $0 },
+                    RowSplit(fields: row.map { rowFields(columns: result.columns, cells: $0, hints: context.hints) } ?? [],
+                             part: $part) {
+                        DataGrid(result: result.grid, theme: theme, notify: { copyNote = $0 }, onRow: { cells, _ in row = cells },
                                  names: result.columns.map { context.hints.names(column: $0.name, table: nil) })
                     }
                 }

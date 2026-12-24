@@ -205,6 +205,24 @@ private func column(_ name: String, table: String? = nil) -> ResultColumn {
     #expect(session.table == "d" && !session.canGoForward)
 }
 
+/// Leaving a table by a link and coming back finds the row that was selected.
+@Test @MainActor func comingBackToATableWantsItsRow() async {
+    let session = await connectedSession(FakeMaria())
+    await session.select(table: "people")
+    let row = [text("2"), Cell.null]
+    session.select(row: row, clicked: true)
+    session.rowPart = .links
+    await session.follow(database: nil, table: "orders", column: "personId", value: "2")
+    #expect(session.selectedRow == nil && session.wantedRow?.cells == nil)
+    // The panel stays on the tab it was on.
+    #expect(session.rowPart == .links)
+    session.rowPart = .details
+    await session.goBack()
+    #expect(session.table == "people" && session.wantedRow == WantedRow(cells: row) && session.rowPart == .links)
+    session.select(row: row, clicked: false)
+    #expect(session.selectedRow == row && session.canGoForward)
+}
+
 /// Peeking leaves the screen alone, asks once what a column is, and never reads a whole table.
 @Test @MainActor func aPeekReadsOnlyThroughAnIndex() async throws {
     let fake = FakeMaria()

@@ -13,6 +13,14 @@ public struct TableID: Hashable, Sendable {
 }
 
 /// What the column beside the views lists.
+/// What the panel beside a grid shows of the selected row.
+public enum RowPart: Sendable { case details, links }
+
+/// A row to select in the grid, or none.
+public struct WantedRow: Equatable, Sendable {
+    public let cells: [Cell]?
+}
+
 /// The first rows found through a link.
 public struct Peek: Sendable {
     public let columns: [ResultColumn]
@@ -20,8 +28,10 @@ public struct Peek: Sendable {
     public let hasMore: Bool
 }
 
-struct PeekProblem: LocalizedError {
-    let errorDescription: String?
+public struct PeekProblem: LocalizedError {
+    public let errorDescription: String?
+    /// No index makes the rows quick to find.
+    public var isUnindexed = false
 }
 
 /// A table that holds a column linking to another one.
@@ -88,8 +98,14 @@ public final class TabSession {
     @ObservationIgnored private var goingTo: Place?
     // Bumped when what is wanted changes, so that a slower move gives way.
     @ObservationIgnored private var moves = 0
-    /// The links opened in the row panel, which stay open from row to row.
-    public var openLinks: Set<String> = []
+    /// The one row selected in the grid.
+    public private(set) var selectedRow: [Cell]?
+    /// A row the grid is asked to select, until it answers.
+    public private(set) var wantedRow: WantedRow?
+    /// What the panel shows of the row.
+    public var rowPart = RowPart.details
+    /// The links folded or unfolded by hand in the row panel, which stay so from row to row.
+    public var toggledLinks: Set<String> = []
     /// Bumped each time rows are read again, for what is shown beside them.
     public private(set) var loads = 0
     @ObservationIgnored private var peeking: Task<Void, Never>?
@@ -330,6 +346,9 @@ public final class TabSession {
         let sort: Sort?
         let page: Int
         let mode: ViewMode
+        /// The selected row, and what was shown of it.
+        var row: [Cell]?
+        var part = RowPart.details
     }
 
     private static let placesKept = 50
@@ -337,11 +356,20 @@ public final class TabSession {
     public var canGoBack: Bool { !behind.isEmpty }
     public var canGoForward: Bool { !ahead.isEmpty }
 
-    /// What is on screen, or about to be. Nil without a table, which is nothing to come back to.
+    /// What is on screen, or about to be. Nil when that is nothing to come back to.
     private var here: Place? {
         if let goingTo { return goingTo }
-        return table == nil ? nil
-            : Place(database: database, table: table, filter: filter, sort: sort, page: page, mode: mode)
+        return table == nil && selectedRow == nil ? nil
+            : Place(database: database, table: table, filter: appliedFilter, sort: sort, page: page, mode: mode,
+                    row: selectedRow, part: rowPart)
+    }
+
+    /// Told by the grid which row is selected. A click is a step to come back from; moving with the
+    /// keyboard, or a row that was read again, only changes where we are.
+    public func select(row: [Cell]?, clicked: Bool) {
+        if clicked, row != nil, row != selectedRow { leave() }
+        selectedRow = row
+        wantedRow = nil
     }
 
     /// Leaves for somewhere new, so there is no way forward any more.
@@ -356,7 +384,7 @@ public final class TabSession {
     public func follow(database: String?, table: String, column: String, value: String) async {
         leave()
         await show(Place(database: database ?? self.database, table: table, filter: rowFilter(column: column, value: value),
-                         sort: nil, page: 0, mode: .content))
+                         sort: nil, page: 0, mode: .content, part: rowPart))
     }
 
     public func goBack() async {
@@ -374,6 +402,12 @@ public final class TabSession {
     private func show(_ place: Place) async {
         moves += 1
         let move = moves
+        if place.database == database, place.table == table, place.filter == appliedFilter, place.sort == sort,
+           place.page == page, table == nil || content != nil, goingTo == nil {
+            // Only the row or the view differ, so nothing has to be read.
+            (filter, mode) = (place.filter, place.mode)
+            return want(place)
+        }
         goingTo = place
         if let database = place.database { await change(database: database) }
         // Gone somewhere else meanwhile.
@@ -381,7 +415,14 @@ public final class TabSession {
         (sort, filter, mode) = (place.sort, place.filter, place.mode)
         // A new or renamed table may be missing from the list, so the server is the one to say.
         if let table = place.table { await open(table: table, page: place.page) }
-        if move == moves { goingTo = nil }
+        guard move == moves else { return }
+        goingTo = nil
+        want(place)
+    }
+
+    private func want(_ place: Place) {
+        rowPart = place.part
+        wantedRow = WantedRow(cells: place.row)
     }
 
     // MARK: Links
@@ -420,7 +461,8 @@ public final class TabSession {
                     throw PeekProblem(errorDescription: "There is no \(table).\(column) in \(database).")
                 }
                 guard indexes != "0" else {
-                    throw PeekProblem(errorDescription: "Not loaded: no index starts with \(column), so the whole table would be read.")
+                    throw PeekProblem(errorDescription: "Not loaded: no index starts with \(column), so the whole table would be read.",
+                                      isUnindexed: true)
                 }
                 peekable[place] = type.lowercased()
             }
@@ -457,6 +499,7 @@ public final class TabSession {
         page = 0
         exactRows = nil
         appliedFilter = ""
+        (selectedRow, wantedRow) = (nil, nil)
     }
 
     public func sort(by column: String) async {

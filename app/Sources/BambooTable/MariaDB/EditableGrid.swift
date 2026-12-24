@@ -16,19 +16,18 @@ struct EditableGrid: View {
     @State private var reviewing = false
     @Environment(\.theme) private var theme
     @Environment(\.rowContext) private var context
-    @State private var row: [Cell]?
     /// Rows about to be deleted at once, and how many times that was confirmed.
     @State private var deleting: (rows: [EditRow], confirmed: Int)?
 
     var body: some View {
         let shape = TableShape(result)
         VStack(spacing: 6) {
-            RowSplit(fields: fields(shape), backlinks: backlinks(shape), follow: { field, link in
+            RowSplit(fields: fields(shape), part: Binding { session.rowPart } set: { session.rowPart = $0 }, backlinks: backlinks(shape), follow: { field, link in
                 guard let value = field.text else { return }
                 follow(field.database, link.table, link.key, value)
             }, openBacklink: { follow(shape?.database, $0.table, $0.column, $1) }) {
                 DataGrid(result: result, editing: shape.map(editing), sort: sort, onSort: onSort, page: page, theme: theme,
-                         notify: { session.errorMessage = $0 }, onRow: { row = $0 },
+                         notify: { session.errorMessage = $0 }, onRow: { session.select(row: $0, clicked: $1) }, wanted: session.wantedRow,
                          names: result.columns.map {
                              context.hints.names(column: $0.source?.column ?? $0.name, table: $0.source?.table)
                          })
@@ -76,7 +75,7 @@ struct EditableGrid: View {
     }
 
     private func fields(_ shape: TableShape?) -> [RowField] {
-        guard let row else { return [] }
+        guard let row = session.selectedRow else { return [] }
         return rowFields(columns: result.columns, cells: row, hints: context.hints) { column in
             shape.flatMap { session.buffer(for: $0).pending(row: .existing(row), column: column, in: $0) }
         }
@@ -84,7 +83,7 @@ struct EditableGrid: View {
 
     /// Only for the database whose columns are known.
     private func backlinks(_ shape: TableShape?) -> [Backlink] {
-        guard row != nil, let shape, shape.database == session.database else { return [] }
+        guard session.selectedRow != nil, let shape, shape.database == session.database else { return [] }
         return session.backlinks(to: shape.table, hints: context.hints)
     }
 
