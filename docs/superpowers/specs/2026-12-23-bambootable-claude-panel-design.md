@@ -10,8 +10,8 @@ A panel on the right where the user asks Claude about the database in front of t
 
 - **Claude Code does the talking.** The app runs the installed `claude` and leaves sign-in to it. BambooTable never sees the login and builds no claude.ai sign-in of its own.
 - **Locked down.** No built-in tools (no shell, files or web), none of the user's settings, hooks, plugins or MCP servers, no saved transcripts. Its only tools are three served by the app: list_tables, describe_table, run_query.
-- **Reads only.** run_query passes the app's statement check and runs read-only: MariaDB in a read-only transaction, ClickHouse as the ClickHouse tab does. On its own connection, so the tab is not disturbed.
-- **Asking first.** On a group with "confirm before write" on, each query waits for Run or Don't run. Schema does not.
+- **Reads only.** This holds for run_query. Changes go through run_change, and removals never run: see [the safety design](2026-12-24-bambootable-safety-design.md). run_query passes the app's statement check and runs read-only: MariaDB in a read-only transaction, ClickHouse as the ClickHouse tab does. On its own connection, so the tab is not disturbed.
+- **Asking first.** Each group sets how many times to ask before Claude reads or changes data: see [the safety design](2026-12-24-bambootable-safety-design.md). Schema never asks.
 - **What leaves the Mac:** the questions, table and column names, the open table and editor text, and up to 100 rows of each query Claude runs. The panel says so.
 - **Panel:** ⌘J. One conversation per tab. Stop, and New conversation. SQL blocks have Copy and To editor. Links are not clickable.
 - **Engines:** MariaDB and ClickHouse.
