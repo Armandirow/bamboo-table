@@ -7,6 +7,7 @@ import Synchronization
 final class FakeMaria: MariaService {
     struct Log: Sendable {
         var connects = 0
+        var passwords: [String?] = []
         var columnLoads = 0
         var closes = 0
         var cancels = 0
@@ -38,8 +39,8 @@ final class FakeMaria: MariaService {
         target: .editable(database: "shop", table: "people", key: [0], editable: [true, true]))
 
     var connector: MariaConnector {
-        { [self] _ in
-            log.withLock { $0.connects += 1 }
+        { [self] config in
+            log.withLock { $0.connects += 1; $0.passwords.append(config.password) }
             try check()
             return self
         }

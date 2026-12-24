@@ -10,6 +10,8 @@ struct ConnectionSheet: View {
     @State private var password = ""
     @State private var removePassword = false
     @State private var testing = false
+    /// Waiting for the user to unlock the passwords.
+    @State private var saving = false
     @State private var testResult: String?
 
     @State private var confirmingDiscard = false
@@ -51,6 +53,7 @@ struct ConnectionSheet: View {
             }
             .padding()
         }
+        .disabled(saving)
         .frame(width: 520, height: 620)
         .themedSheet(model.workspace.groups.first { $0.id == draft.groupID })
         .confirmationDialog("Discard unwritten changes?", isPresented: $confirmingDiscard) {
@@ -124,11 +127,16 @@ struct ConnectionSheet: View {
         guard let connection = draft.connection() else { return }
         let tested = (draft, password)
         let typed = removePassword ? "" : password
-        let secret = typed.isEmpty && !removePassword ? model.storedPassword(connection.id) : typed
         testing = true
         testResult = nil
         Task {
-            let result = await model.testLogin(connection, password: secret)
+            let result: String
+            do {
+                let secret = typed.isEmpty && !removePassword ? try await model.storedPassword(connection.id) : typed
+                result = await model.testLogin(connection, password: secret)
+            } catch {
+                result = message(of: error)
+            }
             testing = false
             // The fields may have changed while we waited.
             if tested == (draft, password) { testResult = result }
@@ -144,11 +152,21 @@ struct ConnectionSheet: View {
             confirmingDiscard = true
             return
         }
-        model.save(connection, password: newPassword)
-        if isNew {
-            model.mutate { _ = $0.openTab(connection.id) }
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                if !password.isEmpty, !removePassword { try await model.prepareToStorePassword() }
+            } catch {
+                testResult = message(of: error)
+                return
+            }
+            model.save(connection, password: newPassword)
+            if isNew {
+                model.mutate { _ = $0.openTab(connection.id) }
+            }
+            dismiss()
         }
-        dismiss()
     }
 }
 

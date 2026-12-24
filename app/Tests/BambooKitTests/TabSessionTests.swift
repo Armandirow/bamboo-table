@@ -77,8 +77,8 @@ import Testing
     let (model, _, tab) = model(fake)
     let session = try #require(model.session(for: tab))
     #expect(model.session(for: tab) === session)
-    #expect(session.config.password == "pw")
     await session.connect()
+    #expect(fake.log.withLock { $0.passwords } == ["pw"])
     model.mutate { $0.closeTab(tab) }
     await model.sessionsClosed()
     #expect(fake.log.withLock { $0.closes } == 1)
@@ -98,7 +98,9 @@ import Testing
 
     model.save(connection, password: "changed")
     let third = try #require(model.session(for: tab))
-    #expect(third !== new && third.config.password == "changed")
+    #expect(third !== new)
+    await third.connect()
+    #expect(fake.log.withLock { $0.passwords } == ["pw", "changed"])
 }
 
 @Test @MainActor func selectionIsSaved() async throws {

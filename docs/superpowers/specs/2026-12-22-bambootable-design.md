@@ -82,7 +82,8 @@ Each connection belongs to one group. Open tabs, their text and group state surv
 - MariaDB: through an SSH tunnel for remote servers, direct for local.
 - ClickHouse, Redis, Elasticsearch: direct. TLS and password (or API key for Elasticsearch) supported.
 - Tunnels use the system `/usr/bin/ssh`, so `~/.ssh/config`, keys and agents work. The tunnel is generic, so any engine can use it. **(proposed)**
-- Secrets are stored in the macOS Keychain, never in config files.
+- Secrets are never in config files. Since 2026-12-24 they are in `passwords.vault`, beside the workspace: each is sealed with AES-GCM, under a key that only a Secure Enclave key of this Mac can open, with Touch ID or the Mac's password, once per launch. The Keychain asked again after every build, because the app is not signed by a developer.
+- Passwords saved earlier in the Keychain are copied when first needed and stay there; removing a password removes both. A vault that cannot be opened (another Mac, damaged) is kept aside when a password is typed again.
 - A dropped connection or tunnel shows an error in the tab with a reconnect button. Writes are never retried automatically. **(proposed)**
 
 ## Database views

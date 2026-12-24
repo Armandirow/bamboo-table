@@ -6,6 +6,12 @@ public protocol SecretStore: Sendable {
     func secret(for id: UUID) throws -> String?
     /// Passing nil removes the secret.
     func setSecret(_ secret: String?, for id: UUID) throws
+    /// Asks the user whatever storing a password takes. May wait for them.
+    func prepareToStore() throws
+}
+
+extension SecretStore {
+    public func prepareToStore() throws {}
 }
 
 public struct KeychainError: LocalizedError {

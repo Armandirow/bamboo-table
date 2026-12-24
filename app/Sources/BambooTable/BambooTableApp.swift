@@ -6,7 +6,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor lazy var model: AppModel = {
         let override = ProcessInfo.processInfo.environment["BAMBOO_WORKSPACE"]
         let url = override.map { URL(fileURLWithPath: $0) } ?? WorkspaceStore.defaultURL
-        return AppModel(store: WorkspaceStore(url: url), secrets: KeychainSecretStore())
+        return AppModel(store: WorkspaceStore(url: url), secrets: VaultSecretStore(
+            url: url.deletingLastPathComponent().appending(path: "passwords.vault"), legacy: KeychainSecretStore()))
     }()
 
     /// `BAMBOO_APPEARANCE=dark|light` overrides the system, to look at both.

@@ -168,8 +168,8 @@ public final class AppModel {
         else { return nil }
         if let existing = sessions[tabID] { return existing.session as? TabSession }
 
-        let config = mariaConfig(connection, password: storedPassword(connection.id))
-        let session = TabSession(config: config, connector: maria, levels: levels(connection.groupID))
+        let session = TabSession(config: mariaConfig(connection, password: nil), connector: mariaConnector(connection),
+                                 levels: levels(connection.groupID))
         session.restore(database: tab.database, table: tab.table, mode: tab.mode ?? .content)
         session.onViewChange = { [weak self] database, table, mode in
             self?.mutate { $0.setView(database: database, table: table, mode: mode, tab: tabID) }
@@ -177,6 +177,17 @@ public final class AppModel {
         session.onRun = recorder(connection.id)
         keep(session, of: connection, for: tabID)
         return session
+    }
+
+    /// Fetches the password each time it connects, and never while a view is being drawn.
+    private func mariaConnector(_ connection: Connection) -> MariaConnector {
+        { [maria, secrets] _ in try await maria(mariaConfig(connection, password: secrets.fetch(connection.id))) }
+    }
+
+    private func clickHouseConnector(_ connection: Connection) -> ClickHouseConnector {
+        { [clickhouse, secrets] _ in
+            try await clickhouse(clickHouseConfig(connection, password: secrets.fetch(connection.id)))
+        }
     }
 
     private func keep(_ session: any TabConnection, of connection: Connection, for tabID: UUID) {
@@ -207,8 +218,10 @@ public final class AppModel {
         else { return nil }
         if let existing = sessions[tabID] { return existing.session as? RedisTabSession }
 
-        let session = RedisTabSession(config: redisConfig(connection, password: storedPassword(connection.id)),
-                                      prefix: connection.queuePrefix ?? "bull", connector: redis)
+        let session = RedisTabSession(config: redisConfig(connection, password: nil),
+                                      prefix: connection.queuePrefix ?? "bull", connector: { [redis, secrets] _ in
+            try await redis(redisConfig(connection, password: secrets.fetch(connection.id)))
+        })
         keep(session, of: connection, for: tabID)
         return session
     }
@@ -221,8 +234,10 @@ public final class AppModel {
         else { return nil }
         if let existing = sessions[tabID] { return existing.session as? ElasticTabSession }
 
-        let session = ElasticTabSession(config: elasticConfig(connection, password: storedPassword(connection.id)),
-                                        connector: elastic)
+        let session = ElasticTabSession(config: elasticConfig(connection, password: nil),
+                                        connector: { [elastic, secrets] _ in
+            try await elastic(elasticConfig(connection, password: secrets.fetch(connection.id)))
+        })
         keep(session, of: connection, for: tabID)
         return session
     }
@@ -235,8 +250,8 @@ public final class AppModel {
         else { return nil }
         if let existing = sessions[tabID] { return existing.session as? ClickHouseTabSession }
 
-        let session = ClickHouseTabSession(config: clickHouseConfig(connection, password: storedPassword(connection.id)),
-                                           connector: clickhouse, levels: levels(connection.groupID))
+        let session = ClickHouseTabSession(config: clickHouseConfig(connection, password: nil),
+                                           connector: clickHouseConnector(connection), levels: levels(connection.groupID))
         session.onRun = recorder(connection.id)
         keep(session, of: connection, for: tabID)
         return session
@@ -251,17 +266,17 @@ public final class AppModel {
         else { return nil }
         if let existing = chats[tabID] { return existing.chat }
 
-        let password = storedPassword(connection.id)
         let tools: any DatabaseTools
         let engine: String
         if connection.engine == .mariadb {
             engine = "MariaDB"
-            tools = MariaTools(config: mariaConfig(connection, password: password), connector: maria) { [weak self] in
+            tools = MariaTools(config: mariaConfig(connection, password: nil), connector: mariaConnector(connection)) { [weak self] in
                 self?.workspace.tabs.first { $0.id == tabID }?.database
             }
         } else {
             engine = "ClickHouse"
-            tools = ClickHouseTools(config: clickHouseConfig(connection, password: password), connector: clickhouse)
+            tools = ClickHouseTools(config: clickHouseConfig(connection, password: nil),
+                                    connector: clickHouseConnector(connection))
         }
         let groupID = connection.groupID
         let chat = ClaudeChat(engine: engine, tools: tools, levels: { [weak self] in
@@ -297,13 +312,12 @@ public final class AppModel {
         }
     }
 
-    public func storedPassword(_ id: UUID) -> String? {
-        do {
-            return try secrets.secret(for: id)
-        } catch {
-            notice = "Could not read the password from the Keychain. \(error.localizedDescription)"
-            return nil
-        }
+    /// May ask the user to unlock the passwords.
+    public func storedPassword(_ id: UUID) async throws -> String? { try await secrets.fetch(id) }
+
+    /// Asks the user whatever saving a password takes, so that `save` does not have to wait for them.
+    public func prepareToStorePassword() async throws {
+        try await waitingElsewhere { [secrets] in try secrets.prepareToStore() }
     }
 
     /// Waits for dropped sessions to finish closing.
@@ -409,7 +423,22 @@ public final class AppModel {
         do {
             try secrets.setSecret(secret, for: id)
         } catch {
-            notice = "Could not update the password in the Keychain. \(error.localizedDescription)"
+            notice = "Could not update the saved password. \(error.localizedDescription)"
         }
+    }
+}
+
+private let secretsQueue = DispatchQueue(label: "dev.bambootable.secrets")
+
+/// Runs what may wait for the user where nothing else has to wait.
+private func waitingElsewhere<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+    try await withCheckedThrowingContinuation { done in
+        secretsQueue.async { done.resume(with: Result(catching: work)) }
+    }
+}
+
+extension SecretStore {
+    fileprivate func fetch(_ id: UUID) async throws -> String? {
+        try await waitingElsewhere { try secret(for: id) }
     }
 }
