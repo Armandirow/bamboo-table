@@ -33,8 +33,9 @@ public final class AppModel {
     public nonisolated static let idleMinutesKey = "idleMinutes"
     public nonisolated static let defaultIdleMinutes = 5
     @ObservationIgnored private var isShuttingDown = false
-    /// The tabs whose connection is open right now.
-    public internal(set) var connectedTabs: Set<UUID> = []
+    /// How each tab's connection is; one missing here is closed.
+    var links: [UUID: TabLink] = [:]
+    public func link(_ tabID: UUID) -> TabLink { links[tabID] ?? .closed }
     /// Bumped when a session is dropped for a reason the workspace does not show.
     private var sessionGeneration = 0
 
@@ -180,16 +181,16 @@ public final class AppModel {
 
     private func keep(_ session: any TabConnection, of connection: Connection, for tabID: UUID) {
         sessions[tabID] = (connection, session)
-        session.onConnection = { [weak self, weak session] isOpen in
+        session.onLink = { [weak self, weak session] link in
             // One that was replaced has nothing to say about the tab any more.
             guard let self, let session, sessions[tabID]?.session === session else { return }
-            if isOpen { connectedTabs.insert(tabID) } else { connectedTabs.remove(tabID) }
+            if links[tabID] != link { links[tabID] = link }
         }
     }
 
     private func dropSession(of tab: UUID, _ session: any LiveSession) {
         sessions[tab] = nil
-        connectedTabs.remove(tab)
+        links[tab] = nil
         close(session)
     }
 

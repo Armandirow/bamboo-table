@@ -27,7 +27,9 @@ public final class TabSession {
     private static let systemDatabases: Set<String> = ["information_schema", "performance_schema", "mysql", "sys"]
 
     public let config: MariaConfig
-    public private(set) var state = State.connecting
+    public private(set) var state = State.connecting {
+        didSet { tellLink() }
+    }
     /// Set when the connection was opened again after being closed for inactivity.
     public var closedForInactivity = false
     public private(set) var databases: [String] = []
@@ -93,9 +95,9 @@ public final class TabSession {
     @ObservationIgnored let levels: () -> ConfirmationLevels
     @ObservationIgnored private let connector: MariaConnector
     @ObservationIgnored private(set) var service: (any MariaService)? {
-        didSet { onConnection?(service != nil) }
+        didSet { tellLink() }
     }
-    @ObservationIgnored var onConnection: ((Bool) -> Void)?
+    @ObservationIgnored var onLink: ((TabLink) -> Void)?
     /// Bumped whenever what is shown changes, so late answers are thrown away.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var started = false
@@ -177,6 +179,11 @@ public final class TabSession {
             }, failed: { self.state = .failed(message(of: $0)) })
         }
         return service
+    }
+
+    private func tellLink() {
+        let failed = if case .failed = state { true } else { false }
+        onLink?(service != nil ? .open : failed ? .failed : .closed)
     }
 
     private func dropService() async {

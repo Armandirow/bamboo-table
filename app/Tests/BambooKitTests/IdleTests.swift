@@ -61,36 +61,60 @@ private let quiet = ConfirmationLevels(reads: .none, changes: .none)
 }
 
 @Test @MainActor func everyEngineTellsWhetherItsTabIsConnected() async throws {
-    let bench = Bench()
+    let (maria, redis, elastic, clickhouse) = (FakeMaria(), FakeRedis(), FakeElastic(), FakeClickHouse())
+    let bench = Bench(maria: maria, redis: redis, elastic: elastic, clickhouse: clickhouse)
     let model = bench.model
-    let (maria, redis, elastic, clickhouse) = (bench.tab(.mariadb), bench.tab(.redis), bench.tab(.elasticsearch), bench.tab(.clickhouse))
-    let all: Set = [maria, redis, elastic, clickhouse]
-    let session = try #require(model.session(for: maria))
-    #expect(model.connectedTabs.isEmpty)
-    await session.connect()
-    await model.redisSession(for: redis)?.connect()
-    await model.elasticSession(for: elastic)?.connect()
-    await model.clickHouseSession(for: clickhouse)?.connect()
-    #expect(model.connectedTabs == all)
+    let tabs = [Engine.mariadb, .redis, .elasticsearch, .clickhouse].map(bench.tab)
+    func links() -> [TabLink] { tabs.map(model.link) }
+    let session = try #require(model.session(for: tabs[0]))
+    func reconnect() async {
+        await session.reconnect()
+        await model.redisSession(for: tabs[1])?.reconnect()
+        await model.elasticSession(for: tabs[2])?.reconnect()
+        await model.clickHouseSession(for: tabs[3])?.reconnect()
+    }
+    let everywhere = { (link: TabLink) in [TabLink](repeating: link, count: 4) }
+    #expect(links() == everywhere(.closed))
+    await reconnect()
+    #expect(links() == everywhere(.open))
     await bench.pass(minutes: 16)
-    #expect(model.connectedTabs.isEmpty)
+    #expect(links() == everywhere(.closed))
     await session.run(sql: "SELECT 1", selection: start)
-    #expect(model.connectedTabs == [maria])
-    model.mutate { $0.closeTab(maria) }
-    #expect(model.connectedTabs.isEmpty)
+    #expect(links() == [.open, .closed, .closed, .closed])
+
+    let off = CoreError.Unreachable(message: "off")
+    maria.failure.withLock { $0 = off }
+    redis.failure.withLock { $0 = off }
+    elastic.failure.withLock { $0 = off }
+    clickhouse.failure.withLock { $0 = off }
+    await reconnect()
+    #expect(links() == everywhere(.failed))
+    model.mutate { $0.closeTab(tabs[0]) }
+    #expect(model.link(tabs[0]) == .closed)
     await model.sessionsClosed()
 }
 
-@Test @MainActor func aLostConnectionIsNotShownAsConnected() async throws {
+@Test @MainActor func aLostConnectionShowsAsFailedUntilItIsBack() async throws {
+    let bench = Bench()
+    let tab = bench.tab(.mariadb)
+    let session = try #require(bench.model.session(for: tab))
+    await session.connect()
+    await session.fail(CoreError.ConnectionLost(message: "gone"))
+    #expect(bench.model.link(tab) == .failed)
+    await session.reconnect()
+    #expect(bench.model.link(tab) == .open)
+}
+
+@Test @MainActor func aFailedWakeShowsAsFailed() async throws {
     let fake = FakeMaria()
     let bench = Bench(maria: fake)
     let tab = bench.tab(.mariadb)
     let session = try #require(bench.model.session(for: tab))
     await session.connect()
-    await session.fail(CoreError.ConnectionLost(message: "gone"))
-    #expect(bench.model.connectedTabs.isEmpty)
-    await session.reconnect()
-    #expect(bench.model.connectedTabs == [tab])
+    await bench.pass(minutes: 16)
+    fake.failure.withLock { $0 = .Unreachable(message: "off") }
+    await session.run(sql: "SELECT 1", selection: start)
+    #expect(bench.model.link(tab) == .failed)
 }
 
 @Test @MainActor func aReplacedSessionNoLongerSpeaksForItsTab() async throws {
@@ -101,13 +125,13 @@ private let quiet = ConfirmationLevels(reads: .none, changes: .none)
     var connection = bench.model.workspace.connections[0]
     connection.host = "elsewhere"
     bench.model.save(connection, password: "pw")
-    #expect(bench.model.connectedTabs.isEmpty)
+    #expect(bench.model.link(tab) == .closed)
     let new = try #require(bench.model.session(for: tab))
     #expect(new !== old)
     await new.connect()
     await old.close()
     await bench.model.sessionsClosed()
-    #expect(bench.model.connectedTabs == [tab])
+    #expect(bench.model.link(tab) == .open)
 }
 
 @Test func connectionsCloseAfterFiveMinutesByDefault() {

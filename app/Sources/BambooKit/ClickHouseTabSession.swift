@@ -16,7 +16,9 @@ public final class ClickHouseTabSession: TabConnection {
     public static let rowsPerPage = 100
 
     public let config: ClickHouseConfig
-    public private(set) var state = State.connecting
+    public private(set) var state = State.connecting {
+        didSet { tellLink() }
+    }
     /// Set when the connection was opened again after being closed for inactivity.
     public var closedForInactivity = false
     public var view = ClickHouseView.query
@@ -53,9 +55,9 @@ public final class ClickHouseTabSession: TabConnection {
     @ObservationIgnored private let connector: ClickHouseConnector
     @ObservationIgnored private let levels: () -> ConfirmationLevels
     @ObservationIgnored private var service: (any ClickHouseService)? {
-        didSet { onConnection?(service != nil) }
+        didSet { tellLink() }
     }
-    @ObservationIgnored var onConnection: ((Bool) -> Void)?
+    @ObservationIgnored var onLink: ((TabLink) -> Void)?
     @ObservationIgnored private var started = false
     @ObservationIgnored let idle = IdleClock()
     @ObservationIgnored private let sleeper = Sleeper<any ClickHouseService>()
@@ -139,6 +141,11 @@ public final class ClickHouseTabSession: TabConnection {
             }, failed: { self.state = .failed(message(of: $0)) })
         }
         return service
+    }
+
+    private func tellLink() {
+        let failed = if case .failed = state { true } else { false }
+        onLink?(service != nil ? .open : failed ? .failed : .closed)
     }
 
     private func dropService() async {

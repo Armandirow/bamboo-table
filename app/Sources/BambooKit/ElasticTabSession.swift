@@ -18,7 +18,9 @@ public final class ElasticTabSession: TabConnection {
     private static let window = 10_000
 
     public let config: ElasticConfig
-    public private(set) var state = State.connecting
+    public private(set) var state = State.connecting {
+        didSet { tellLink() }
+    }
     /// Set when the connection was opened again after being closed for inactivity.
     public var closedForInactivity = false
     public var view = ElasticView.documents
@@ -41,9 +43,9 @@ public final class ElasticTabSession: TabConnection {
 
     @ObservationIgnored private let connector: ElasticConnector
     @ObservationIgnored private var service: (any ElasticService)? {
-        didSet { onConnection?(service != nil) }
+        didSet { tellLink() }
     }
-    @ObservationIgnored var onConnection: ((Bool) -> Void)?
+    @ObservationIgnored var onLink: ((TabLink) -> Void)?
     @ObservationIgnored private var started = false
     @ObservationIgnored let idle = IdleClock()
     @ObservationIgnored private let sleeper = Sleeper<any ElasticService>()
@@ -144,6 +146,11 @@ public final class ElasticTabSession: TabConnection {
             }, failed: { self.state = .failed(message(of: $0)) })
         }
         return service
+    }
+
+    private func tellLink() {
+        let failed = if case .failed = state { true } else { false }
+        onLink?(service != nil ? .open : failed ? .failed : .closed)
     }
 
     private func dropService() async {

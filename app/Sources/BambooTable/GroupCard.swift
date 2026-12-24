@@ -110,11 +110,7 @@ struct TabRow: View {
                     }
                     Text(tab.title).fontWeight(isSelected ? .bold : .regular).lineLimit(1)
                     Spacer()
-                    if model.connectedTabs.contains(tab.id) {
-                        Circle().fill(.green).frame(width: 7, height: 7)
-                            .help("Connected")
-                            .accessibilityLabel("Connected")
-                    }
+                    LinkDot(link: model.link(tab.id))
                 }
                 .contentShape(.rect)
             }
@@ -141,5 +137,19 @@ struct TabRow: View {
                 Button("Delete connection…") { ui.pendingDelete = .connection(connection) }
             }
         }
+    }
+}
+
+/// How a tab's connection is.
+private struct LinkDot: View {
+    let link: TabLink
+
+    var body: some View {
+        let (color, text): (Color, String) = switch link {
+        case .open: (.green, "Connected")
+        case .closed: (.gray, "Disconnected")
+        case .failed: (.red, "Connection failed")
+        }
+        Circle().fill(color).frame(width: 7, height: 7).help(text).accessibilityLabel(text)
     }
 }

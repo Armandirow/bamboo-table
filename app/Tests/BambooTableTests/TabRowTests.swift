@@ -4,8 +4,8 @@ import SwiftUI
 import Testing
 @testable import BambooTable
 
-/// The dot appears without anything else in the row changing.
-@Test @MainActor func aConnectedTabShowsADot() async throws {
+/// The dot follows the connection without anything else in the row changing.
+@Test @MainActor func theDotFollowsTheConnection() async throws {
     let url = FileManager.default.temporaryDirectory.appending(path: "dot-\(UUID().uuidString).json")
     let model = AppModel(store: WorkspaceStore(url: url), secrets: InMemorySecretStore())
     var tabID = UUID()
@@ -17,26 +17,33 @@ import Testing
         .frame(width: 220, height: 32).environment(model).environment(UIState()))
     host.frame = NSRect(x: 0, y: 0, width: 220, height: 32)
 
-    func greenPixels(_ name: String) throws -> Int {
+    /// How much of the row's trailing side is green, red and grey: the engine badge and the outline have colours of their own.
+    func dot(_ name: String) throws -> (green: Int, red: Int, grey: Int) {
         settle()
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
         if let folder = ProcessInfo.processInfo.environment["BAMBOO_PICTURES"] {
             try bitmap.representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: name + ".png"))
         }
-        var count = 0
-        // The trailing side only: the engine badge and the outline have colours of their own.
-        for x in bitmap.pixelsWide * 3 / 4 ..< bitmap.pixelsWide * 19 / 20 {
+        var found = (green: 0, red: 0, grey: 0)
+        // Stops short of the close button, which is grey.
+        for x in bitmap.pixelsWide * 82 / 100 ..< bitmap.pixelsWide * 90 / 100 {
             for y in bitmap.pixelsHigh / 4 ..< bitmap.pixelsHigh * 3 / 4 {
-                guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-                if c.alphaComponent > 0.5, c.greenComponent > c.redComponent + 0.2, c.greenComponent > c.blueComponent + 0.2 { count += 1 }
+                guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), c.alphaComponent > 0.3 else { continue }
+                let (r, g, b) = (c.redComponent, c.greenComponent, c.blueComponent)
+                if g > r + 0.2, g > b + 0.2 { found.green += 1 }
+                else if r > g + 0.2, r > b + 0.2 { found.red += 1 }
+                else if r > 0.3, abs(r - g) < 0.1, abs(g - b) < 0.1 { found.grey += 1 }
             }
         }
-        return count
+        return found
     }
-    #expect(try greenPixels("dot-off") == 0)
-    model.connectedTabs = [tabID]
-    #expect(try greenPixels("dot-on") > 10)
-    model.connectedTabs = []
-    #expect(try greenPixels("dot-off-again") == 0)
+    let closed = try dot("dot-closed")
+    #expect(closed.grey > 10 && closed.green == 0 && closed.red == 0)
+    model.links[tabID] = .open
+    let open = try dot("dot-open")
+    #expect(open.green > 10 && open.red == 0)
+    model.links[tabID] = .failed
+    let failed = try dot("dot-failed")
+    #expect(failed.red > 10 && failed.green == 0)
 }

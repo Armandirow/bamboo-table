@@ -18,10 +18,19 @@ extension LiveSession {
     var isWriting: Bool { false }
 }
 
+/// How a tab's connection is.
+public enum TabLink: Sendable {
+    /// Not opened yet, being opened, or closed for inactivity.
+    case closed
+    case open
+    /// Could not be opened, or was lost.
+    case failed
+}
+
 /// A tab's own connection, as opposed to Claude's.
 @MainActor protocol TabConnection: LiveSession {
-    /// Told when the connection opens and when it goes, whatever the reason.
-    var onConnection: ((Bool) -> Void)? { get set }
+    /// Told how the connection is whenever that may have changed.
+    var onLink: ((TabLink) -> Void)? { get set }
 }
 
 extension TabSession: TabConnection {}
@@ -42,7 +51,9 @@ public final class RedisTabSession: TabConnection {
 
     public let config: RedisConfig
     public let prefix: String
-    public private(set) var state = State.connecting
+    public private(set) var state = State.connecting {
+        didSet { tellLink() }
+    }
     /// Set when the connection was opened again after being closed for inactivity.
     public var closedForInactivity = false
     public var side = RedisSide.queues
@@ -75,9 +86,9 @@ public final class RedisTabSession: TabConnection {
 
     @ObservationIgnored private let connector: RedisConnector
     @ObservationIgnored private var service: (any RedisService)? {
-        didSet { onConnection?(service != nil) }
+        didSet { tellLink() }
     }
-    @ObservationIgnored var onConnection: ((Bool) -> Void)?
+    @ObservationIgnored var onLink: ((TabLink) -> Void)?
     @ObservationIgnored private var started = false
     @ObservationIgnored let idle = IdleClock()
     @ObservationIgnored private let sleeper = Sleeper<any RedisService>()
@@ -162,6 +173,11 @@ public final class RedisTabSession: TabConnection {
             }, failed: { self.state = .failed(message(of: $0)) })
         }
         return service
+    }
+
+    private func tellLink() {
+        let failed = if case .failed = state { true } else { false }
+        onLink?(service != nil ? .open : failed ? .failed : .closed)
     }
 
     private func dropService() async {

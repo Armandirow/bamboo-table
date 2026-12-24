@@ -19,7 +19,7 @@ An anti-goal: data lost through a slip of the finger, or because the agent decid
 
 - **Quitting** stops running queries, then closes connections, SSH tunnels and Claude. It takes 3 seconds at most, then the app quits anyway. If a write is running, the app asks first.
 - **Idle timeout**, for the whole app, in a new Settings window (⌘,): Never, 5, 15, 30 or 60 minutes. Default 5.
-- **Dot**: in the sidebar, a tab whose own connection is open shows a green dot. It goes when the connection does: idle, lost or closed. Claude's connection does not count.
+- **Dot**: each tab in the sidebar shows how its own connection is. Green: open. Grey: not opened yet, being opened, or closed for inactivity. Red: it could not be opened, or was lost. Claude's connection does not count.
 - Each tab has its own clock; Claude's connection has another. Any request restarts it, Redis auto-refresh included.
 - Nothing closes while a request runs. Unwritten edits, results and editor text stay.
 - The next action reconnects by itself, on the same database, then runs once. Session variables and temporary tables are lost, and the tab says it was closed for inactivity. A connection with an open transaction, which a procedure can leave, is never closed for inactivity: that would undo it.
