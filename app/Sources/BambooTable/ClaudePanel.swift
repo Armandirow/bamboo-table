@@ -87,8 +87,9 @@ struct ClaudeConversation: View {
         .padding(8)
         .onAppear { typing = true }
         .sheet(isPresented: Binding(get: { lastQuestion != nil }, set: { _ in })) {
-            if let (id, sql) = lastQuestion {
-                ConfirmSheet(title: "Really run what Claude wrote?", sql: sql, note: "This may not be possible to undo.",
+            if let (id, sql, place) = lastQuestion {
+                ConfirmSheet(title: "Really run what Claude wrote?", sql: sql,
+                             note: "This may not be possible to undo.\(place.map { " It runs in \($0)." } ?? "")",
                              action: "Run", isLast: true, confirm: { _ in chat.answer(id, allow: true) },
                              cancel: { chat.answer(id, allow: false) })
             }
@@ -96,10 +97,10 @@ struct ClaudeConversation: View {
     }
 
     /// A statement accepted once that needs it again.
-    private var lastQuestion: (id: Int, sql: String)? {
+    private var lastQuestion: (id: Int, sql: String, place: String?)? {
         guard let entry = chat.entries.last(where: { $0.id == chat.waiting }),
-              case .query(let sql, .waiting(let given, _, _)) = entry.kind, given > 0 else { return nil }
-        return (entry.id, sql)
+              case .query(let sql, .waiting(let given, _, _, let place)) = entry.kind, given > 0 else { return nil }
+        return (entry.id, sql, place)
     }
 
     private var welcome: some View {
@@ -189,7 +190,7 @@ struct ClaudeConversation: View {
         VStack(alignment: .leading, spacing: 4) {
             codeBlock(sql)
             switch state {
-            case .waiting(let given, _, let kind):
+            case .waiting(let given, _, let kind, let place):
                 if kind == .unknown {
                     Label("BambooTable does not recognise this statement. It could remove data.",
                           systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -200,6 +201,7 @@ struct ClaudeConversation: View {
                 }
                 // The second question is a sheet.
                 if given == 0 {
+                    if let place { Text("It runs in \(place).").foregroundStyle(.secondary) }
                     HStack {
                         Text(kind == .read ? "Run this query?" : "Run this change?").fontWeight(.semibold)
                         Button("Run") { chat.answer(id, allow: true) }.buttonStyle(.bamboo)

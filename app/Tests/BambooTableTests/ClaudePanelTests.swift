@@ -7,10 +7,12 @@ import Testing
 
 private struct StubTools: DatabaseTools {
     var canChange: Bool { true }
-    func change(sql: String) async throws -> QueryResult { fatalError() }
+    @MainActor var place: String? { "warehouse" }
+    func holdsTransaction() async -> Bool { false }
+    func change(sql: String, on place: String?) async throws -> QueryResult { fatalError() }
     func tables() async throws -> String { "" }
     func describe(table: String) async throws -> String { "" }
-    func run(sql: String) async throws -> QueryResult { fatalError() }
+    func run(sql: String, on place: String?) async throws -> QueryResult { fatalError() }
     func cancel() async {}
     func close() async {}
 }
@@ -55,7 +57,7 @@ private struct SilentClaude: ClaudeProcess {
     for _ in 0..<200 where chat.waiting == nil { try await Task.sleep(for: .milliseconds(5)) }
     settle()
     let warned = try drawnText(in: host).joined(separator: " ")
-    for expected in ["Run this change?", "does not recognise"] {
+    for expected in ["Run this change?", "does not recognise", "It runs in warehouse."] {
         #expect(warned.contains(expected), "\(expected) in: \(warned)")
     }
     #expect(!text.contains("**the") && !text.contains("```"), "\(text)")

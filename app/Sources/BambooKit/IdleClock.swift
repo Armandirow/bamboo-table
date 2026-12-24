@@ -4,6 +4,7 @@ import Foundation
 @MainActor final class IdleClock {
     var lastUse = Date()
     private var requests = 0
+    private var isChecking = false
 
     var isBusy: Bool { requests > 0 }
 
@@ -15,6 +16,15 @@ import Foundation
     func end() {
         requests -= 1
         lastUse = Date()
+    }
+
+    /// Whether the connection can go: the check says so, and nothing used it meanwhile. One check at a time.
+    func staysUnused(during check: () async -> Bool) async -> Bool {
+        guard !isChecking else { return false }
+        isChecking = true
+        defer { isChecking = false }
+        let before = lastUse
+        return await check() && !isBusy && lastUse == before
     }
 
     func isIdle(for seconds: TimeInterval, at now: Date) -> Bool {

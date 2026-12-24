@@ -146,6 +146,7 @@ private let quiet = ConfirmationLevels(reads: .none, changes: .none)
         return fake
     }, levels: { quiet })
     await session.connect()
+    await session.namesLoaded()
     await session.sleep()
     let work = Task { await session.run(sql: "SELECT 1", selection: start) }
     await gate.reached()
@@ -238,4 +239,23 @@ private let quiet = ConfirmationLevels(reads: .none, changes: .none)
     write.open()
     await second.value
     #expect(!bench.model.isWriting)
+}
+
+/// Closing the connection would undo it without a word.
+@Test @MainActor func anOpenTransactionKeepsTheConnection() async throws {
+    let fake = FakeMaria()
+    let bench = Bench(maria: fake)
+    let tab = bench.tab(.mariadb)
+    let session = try #require(bench.model.session(for: tab))
+    await session.connect()
+    let chat = try #require(bench.model.claudeChat(for: tab))
+    _ = await chat.call("list_tables", [:])
+    for open in [true, nil] {
+        fake.inTransaction.withLock { $0 = open }
+        await bench.pass(minutes: 60)
+        #expect(fake.log.withLock { $0.closes } == 0 && session.service != nil)
+    }
+    fake.inTransaction.withLock { $0 = false }
+    await bench.pass(minutes: 60)
+    #expect(fake.log.withLock { $0.closes } == 2 && session.service == nil)
 }

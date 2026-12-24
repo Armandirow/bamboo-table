@@ -24,6 +24,9 @@ final class FakeMaria: MariaService {
     let runHook = Mutex<(@Sendable (String) async throws -> Void)?>(nil)
     let cancelHook = Mutex<(@Sendable () async throws -> Void)?>(nil)
     let closeHook = Mutex<(@Sendable () async -> Void)?>(nil)
+    let tablesHook = Mutex<(@Sendable () async -> Void)?>(nil)
+    /// Nil when the server cannot say.
+    let inTransaction = Mutex<Bool?>(false)
     /// When set, browsing answers pages of a table this long.
     let tableSize = Mutex<Int?>(nil)
 
@@ -48,6 +51,7 @@ final class FakeMaria: MariaService {
 
     func databases() async throws -> [String] { try check(); return ["information_schema", "shop"] }
     func tables(_ database: String) async throws -> [TableInfo] {
+        if let hook = tablesHook.withLock({ $0 }) { await hook() }
         try check()
         return [TableInfo(name: "people", kind: .table, engine: "InnoDB", approxRows: 2)]
     }
@@ -79,6 +83,10 @@ final class FakeMaria: MariaService {
     func count(database: String, table: String, filter: String?) async throws -> UInt64 {
         try check()
         return UInt64(tableSize.withLock { $0 } ?? result.withLock { $0.rows.count })
+    }
+    func holdsTransaction() async throws -> Bool {
+        guard let answer = inTransaction.withLock({ $0 }) else { throw CoreError.Timeout }
+        return answer
     }
     func cancel() async throws {
         log.withLock { $0.cancels += 1 }

@@ -49,3 +49,21 @@ import Testing
     _ = try await admin.run("DROP DATABASE bamboo_live", access: .readWrite)
     await admin.close()
 }
+
+/// A procedure can leave a transaction open, which is what must keep an idle tab connected.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["BAMBOO_LIVE_DB"] != nil))
+@MainActor func anOpenTransactionIsSeenOnTheServer() async throws {
+    let maria = try await RustMaria.connect(MariaConfig(host: "127.0.0.1", port: 33306, user: "root", password: "bamboo-test-pw",
+                                                        database: nil, tls: false, tunnel: nil))
+    for sql in ["DROP DATABASE IF EXISTS bamboo_open", "CREATE DATABASE bamboo_open",
+                "CREATE PROCEDURE bamboo_open.p() START TRANSACTION"] {
+        _ = try await maria.run(sql, access: .readWrite)
+    }
+    #expect(try await !maria.holdsTransaction())
+    _ = try await maria.run("CALL bamboo_open.p()", access: .readWrite)
+    #expect(try await maria.holdsTransaction())
+    _ = try await maria.run("ROLLBACK", access: .readWrite)
+    #expect(try await !maria.holdsTransaction())
+    _ = try await maria.run("DROP DATABASE bamboo_open", access: .readWrite)
+    await maria.close()
+}

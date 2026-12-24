@@ -252,8 +252,11 @@ pub fn review_sql(sql: String) -> SqlReview {
         _ if classify(sql.clone()) == StatementKind::Read => SqlKind::Read,
         _ if !is_clear => SqlKind::Unknown,
         "DELETE" | "DROP" | "TRUNCATE" => SqlKind::Removal,
-        "ALTER" if has(&["DROP", "TRUNCATE", "DISCARD"]) => SqlKind::Removal,
+        // With IGNORE, rows that a new unique key finds twice are deleted.
+        "ALTER" if has(&["DROP", "TRUNCATE", "DISCARD", "IGNORE"]) => SqlKind::Removal,
         "CREATE" if words.get(1).is_some_and(|w| w == "OR") => SqlKind::Removal,
+        // It holds statements that run later.
+        "CREATE" if creates_code(&words) => SqlKind::Unknown,
         "INSERT" | "REPLACE" | "CREATE" | "ALTER" => SqlKind::Change,
         "UPDATE" if filters_rows(&tokens) => SqlKind::Change,
         "UPDATE" => SqlKind::WideUpdate,
@@ -262,6 +265,15 @@ pub fn review_sql(sql: String) -> SqlReview {
     let needs_name = kind == SqlKind::Removal && matches!(verb.as_str(), "DROP" | "TRUNCATE" | "ALTER");
     let target = if needs_name { target(&tokens) } else { None };
     SqlReview { kind, verb, target, needs_name }
+}
+
+/// Whether the first kind of object a `CREATE` names is one with a body.
+fn creates_code(words: &[String]) -> bool {
+    const PLAIN: [&str; 9] =
+        ["TABLE", "VIEW", "INDEX", "DATABASE", "SCHEMA", "SEQUENCE", "USER", "ROLE", "SERVER"];
+    const CODE: [&str; 5] = ["EVENT", "TRIGGER", "PROCEDURE", "FUNCTION", "PACKAGE"];
+    let kind = words.iter().find(|w| PLAIN.contains(&w.as_str()) || CODE.contains(&w.as_str()));
+    kind.is_some_and(|w| CODE.contains(&w.as_str()))
 }
 
 /// Whether there is a `WHERE` of the statement's own, not of a subquery.
@@ -307,11 +319,32 @@ fn target(tokens: &[(TokenKind, &str)]) -> Option<String> {
     }
 }
 
-/// Whether a word that removes data stands anywhere, strings and comments included.
+/// Every word in upper case, those of strings and comments included. The version that opens an
+/// executable comment can touch the first one: `/*!50000DROP`.
+fn all_words(sql: &str) -> Vec<String> {
+    sql.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .map(|word| word.trim_start_matches(|c: char| c.is_ascii_digit()).to_ascii_uppercase())
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// Whether words that remove data stand anywhere, strings and comments included. It errs on the side of yes.
 #[uniffi::export]
 pub fn names_removal(sql: String) -> bool {
-    sql.split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .any(|word| ["DELETE", "DROP", "TRUNCATE"].iter().any(|w| word.eq_ignore_ascii_case(w)))
+    let words = all_words(&sql);
+    // These, in this order, whatever stands between them.
+    let has = |wanted: &[&str]| {
+        let mut words = words.iter();
+        wanted.iter().all(|w| words.any(|word| word == w))
+    };
+    has(&["DELETE"]) || has(&["DROP"]) || has(&["TRUNCATE"])
+        || has(&["CREATE", "OR", "REPLACE"]) || has(&["ALTER", "IGNORE"]) || has(&["ALTER", "DISCARD"])
+}
+
+/// Whether a statement may run SQL built from a string, which can spell anything.
+#[uniffi::export]
+pub fn names_dynamic_sql(sql: String) -> bool {
+    all_words(&sql).iter().any(|w| w == "PREPARE" || w == "EXECUTE")
 }
 
 /// Whether a statement may carry a password, so that it is not kept in the history.
@@ -416,6 +449,7 @@ mod tests {
             (SqlKind::Change, &[
                 "INSERT INTO t VALUES (1)", "REPLACE INTO t VALUES (1)", "update t set a=1 where id=1",
                 "CREATE TABLE t (a int)", "ALTER TABLE t ADD b int", "ALTER TABLE t ADD `drop` int",
+                "CREATE TABLE t (event int, `trigger` int)", "CREATE UNIQUE INDEX i ON t (a)",
             ]),
             (SqlKind::WideUpdate, &[
                 "UPDATE t SET a=1", "UPDATE t SET a=(SELECT b FROM u WHERE u.id=1)", "UPDATE t SET a=1 -- WHERE",
@@ -423,11 +457,13 @@ mod tests {
             (SqlKind::Removal, &[
                 "DELETE FROM t WHERE id=1", "DROP TABLE t", "TRUNCATE t", "ALTER TABLE t DROP COLUMN a",
                 "ALTER TABLE t TRUNCATE PARTITION p", "ALTER TABLE t DISCARD TABLESPACE",
-                "CREATE OR REPLACE TABLE t (a int)",
+                "CREATE OR REPLACE TABLE t (a int)", "ALTER IGNORE TABLE t ADD UNIQUE (a)",
             ]),
             (SqlKind::Unknown, &[
                 "CALL p()", "SET @a=1", "GRANT ALL ON *.* TO a", "EXECUTE IMMEDIATE 'x'", "ANALYZE UPDATE t SET a=1",
                 "/*! DROP TABLE t */", "SELECT 1; SELECT 2", "", "UPDATE t SET a='open",
+                "CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO DELETE FROM t", "CREATE FUNCTION f() RETURNS int RETURN 1",
+                "CREATE DEFINER=a@b TRIGGER g AFTER INSERT ON t FOR EACH ROW DELETE FROM u", "CREATE PROCEDURE p() DROP TABLE t",
             ]),
         ];
         for (kind, statements) in kinds {
@@ -456,11 +492,33 @@ mod tests {
 
     #[test]
     fn finds_removal_words() {
-        for sql in ["SELECT 'drop'", "/* Delete */ SELECT 1", "EXECUTE IMMEDIATE 'DROP TABLE t'", "TRUNCATE t"] {
+        for sql in ["SELECT 'drop'", "/* Delete */ SELECT 1", "EXECUTE IMMEDIATE 'DROP TABLE t'", "TRUNCATE t",
+            "/*!50000DROP TABLE t */", "/*M!100000DELETE FROM t */",
+            "SET STATEMENT max_statement_time=5 FOR CREATE OR REPLACE TABLE t (id INT)",
+            "CREATE /*!OR REPLACE*/ TABLE t (id INT)", "CREATE OR /*!50000 REPLACE*/ TABLE t (id INT)",
+            "CREATE OR /* x */ REPLACE TABLE t (id INT)", "CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO CREATE OR REPLACE TABLE t (a int)",
+            "ALTER /*!IGNORE*/ TABLE t ADD UNIQUE (a)", "ALTER TABLE t /*!DISCARD*/ TABLESPACE",
+        ] {
             assert!(names_removal(sql.into()), "{sql}");
         }
-        for sql in ["SELECT is_deleted, dropped FROM t", "SELECT delete_at FROM t", "SELECT é FROM t"] {
+        for sql in ["SELECT is_deleted, dropped FROM t", "SELECT delete_at FROM t", "SELECT é FROM t",
+            "REPLACE INTO t VALUES (1)", "INSERT IGNORE INTO t VALUES (1)", "SELECT REPLACE(a, 'b', 'c') FROM t WHERE a OR b",
+            "CREATE TABLE t (a int)",
+        ] {
             assert!(!names_removal(sql.into()), "{sql}");
+        }
+    }
+
+    #[test]
+    fn finds_dynamic_sql() {
+        for sql in [
+            r"EXECUTE IMMEDIATE 'DR\OP TABLE t'", "PREPARE s FROM @a", "execute s", "/*!50000EXECUTE IMMEDIATE @a */",
+            "CREATE PROCEDURE p() EXECUTE IMMEDIATE @a",
+        ] {
+            assert!(names_dynamic_sql(sql.into()), "{sql}");
+        }
+        for sql in ["CALL p()", "SELECT executed, prepare_time FROM t"] {
+            assert!(!names_dynamic_sql(sql.into()), "{sql}");
         }
     }
 }

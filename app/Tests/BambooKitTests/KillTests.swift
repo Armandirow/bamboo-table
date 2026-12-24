@@ -108,3 +108,30 @@ private let interrupted = CoreError.Database(message: "Query execution was inter
     await work.value
     #expect(fake.log.withLock { $0.runs.isEmpty && $0.cancels == 0 } && session.wasStopped && !session.isRunning)
 }
+
+/// The panel is still there while the tables are listed again, or the database is chosen.
+@Test(arguments: ["CREATE TABLE t (a int)", "SELECT 1"]) @MainActor
+func aKillAroundTheStatementIsWaitedForToo(sql: String) async {
+    let (fake, held, kill) = (FakeMaria(), Turnstile(), Turnstile())
+    let session = await connectedSession(fake)
+    await session.namesLoaded()
+    if sql.hasPrefix("CREATE") {
+        fake.tablesHook.withLock { $0 = { await held.pass() } }
+    } else {
+        fake.runHook.withLock { $0 = { if $0.hasPrefix("USE") { await held.pass() } } }
+    }
+    fake.cancelHook.withLock { $0 = { await kill.pass() } }
+    let work = Task { await session.run(sql: sql, selection: start) }
+    await held.reached()
+    let killing = Task { await session.cancel() }
+    await kill.reached()
+    held.open()
+    for _ in 0..<200 { await Task.yield() }
+    #expect(session.isRunning)
+    await session.run(sql: "UPDATE t SET a = 1 WHERE a = 2", selection: start)
+    #expect(fake.log.withLock { !$0.runs.contains { $0.0.hasPrefix("UPDATE") } })
+    kill.open()
+    await killing.value
+    await work.value
+    #expect(!session.isRunning)
+}

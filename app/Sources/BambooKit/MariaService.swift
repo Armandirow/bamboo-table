@@ -30,6 +30,8 @@ public protocol MariaService: Sendable {
     func run(_ sql: String, access: Access) async throws -> QueryResult
     func browse(database: String, table: String, filter: String?, sort: Sort?, offset: Int) async throws -> QueryResult
     func count(database: String, table: String, filter: String?) async throws -> UInt64
+    /// Whether a transaction is open, which closing the connection would undo.
+    func holdsTransaction() async throws -> Bool
     func cancel() async throws
     func apply(_ changes: [RowChange]) async throws
     func close() async
@@ -71,6 +73,11 @@ public struct RustMaria: MariaService {
 
     public func count(database: String, table: String, filter: String?) async throws -> UInt64 {
         try await session.count(database: database, table: table, filter: filter)
+    }
+
+    public func holdsTransaction() async throws -> Bool {
+        let answer = try await session.run(sql: "SELECT @@in_transaction", access: .readWrite)
+        return answer.rows(offset: 0, limit: 1).first?.first != .text(value: "0", truncated: false)
     }
 
     public func cancel() async throws { try await session.cancel() }

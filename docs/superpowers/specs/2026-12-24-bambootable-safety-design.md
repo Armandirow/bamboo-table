@@ -21,7 +21,7 @@ An anti-goal: data lost through a slip of the finger, or because the agent decid
 - **Idle timeout**, for the whole app, in a new Settings window (⌘,): Never, 5, 15, 30 or 60 minutes. Default 15.
 - Each tab has its own clock; Claude's connection has another. Any request restarts it, Redis auto-refresh included.
 - Nothing closes while a request runs. Unwritten edits, results and editor text stay.
-- The next action reconnects by itself, on the same database, then runs once. Session variables and temporary tables are lost, and the tab says it was closed for inactivity.
+- The next action reconnects by itself, on the same database, then runs once. Session variables and temporary tables are lost, and the tab says it was closed for inactivity. A connection with an open transaction, which a procedure can leave, is never closed for inactivity: that would undo it.
 - A connection lost for any other reason behaves as today. Writes are never retried.
 
 ## 2. Kinds of statement
@@ -33,8 +33,8 @@ The core sorts each statement by its words and its form:
 | Read | what `classify` recognises today |
 | Change | `INSERT`, `REPLACE`, `UPDATE` with `WHERE`, `CREATE`, `ALTER` without `DROP` |
 | Wide update | `UPDATE` without `WHERE` |
-| Removal | `DELETE`, `DROP`, `TRUNCATE`, `ALTER … DROP`, `CREATE OR REPLACE` |
-| Unknown | everything else: `CALL`, `EXECUTE`, `SET`, `GRANT`, executable comments… |
+| Removal | `DELETE`, `DROP`, `TRUNCATE`, `ALTER … DROP`, `ALTER IGNORE` (it deletes duplicates), `CREATE OR REPLACE` |
+| Unknown | everything else: `CALL`, `EXECUTE`, `SET`, `GRANT`, executable comments, creating an event, trigger or routine… |
 
 `USE` keeps working without a question. Several statements at once, and transactions, stay refused.
 
@@ -52,7 +52,7 @@ Group settings replace "Confirm before write" with two sets, You and Agent, whic
 
 - Your default for Changes follows the old switch: on becomes Once, off becomes None. New groups start at None, as today. Existing workspace files must load.
 - The read level covers the query editor and the agent's queries, not clicking through tables.
-- The first confirmation shows the SQL and the database. The second is a separate dialog, whose default button is Cancel.
+- The first confirmation shows the SQL and the database. The second is a separate dialog, whose default button is Cancel. What the agent proposes runs on the database it was proposed for, even if the tab has moved on.
 - For `DROP`, `TRUNCATE` and `ALTER … DROP`, the second asks to type the target's name. If the app cannot read the name, it asks for the verb.
 - **Grid:** with Changes at None, edits are written at once. Otherwise they wait, and the review sheet is the first confirmation. Deleting rows, even one, always takes two: with the SQL shown, then a dialog counting the rows. That includes applying a mixed set of pending changes.
 
@@ -62,7 +62,7 @@ ClickHouse, Redis and Elasticsearch stay read-only. Only the read level applies 
 
 - `run_query` still runs in a read-only transaction and accepts only reads.
 - A new tool, `run_change`, on MariaDB only, takes changes, wide updates and unknown statements. The panel shows the SQL with Run and Don't run, and a warning when the app does not recognise the statement.
-- **Removals are refused in code**, in every tool, with no button to allow them. For the agent, the words `DELETE`, `DROP` and `TRUNCATE` are enough to refuse, wherever they stand, strings and comments included. A harmless statement may be refused; that is the safe side.
+- **Removals are refused in code**, in every tool, with no button to allow them. For the agent, the words `DELETE`, `DROP` and `TRUNCATE` are enough to refuse, wherever they stand, strings and comments included. So are `CREATE OR REPLACE`, `ALTER IGNORE` and `ALTER … DISCARD`, and `PREPARE` and `EXECUTE`, whose strings can spell anything. A harmless statement may be refused; that is the safe side.
 - The prompt says so too: never run a removal, write it in a ```sql block. The existing Copy and To editor buttons take it from there, and the user's own confirmations apply.
 - An accepted statement runs once. If the connection drops, Claude is told that it may have run.
 

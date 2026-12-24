@@ -18,8 +18,8 @@ public final class ClaudeChat: LiveSession {
     }
 
     public enum QueryState: Equatable, Sendable {
-        /// For the user to allow it, so many times.
-        case waiting(given: Int, total: Int, kind: SqlKind)
+        /// For the user to allow it, so many times, in this database.
+        case waiting(given: Int, total: Int, kind: SqlKind, place: String?)
         case running
         /// The first rows, as they are pasted in a chat.
         case done(preview: String, rows: Int)
@@ -238,9 +238,11 @@ public final class ClaudeChat: LiveSession {
             return ToolReply(text: "run_query takes a single statement that reads. For a change, use run_change.", isError: true)
         }
         guard let total = levels().confirmations(for: kind, by: .agent) else { return refused }
-        let id = add(.query(sql, total > 0 ? .waiting(given: 0, total: total, kind: kind) : .running))
+        // The tab can move on while the user reads the question.
+        let place = tools.place
+        let id = add(.query(sql, total > 0 ? .waiting(given: 0, total: total, kind: kind, place: place) : .running))
         for given in 0..<total {
-            set(id, .query(sql, .waiting(given: given, total: total, kind: kind)))
+            set(id, .query(sql, .waiting(given: given, total: total, kind: kind, place: place)))
             waiting = id
             let allowed = await withCheckedContinuation { permission = $0 }
             guard allowed, asked == conversation, !stopped else {
@@ -249,9 +251,9 @@ public final class ClaudeChat: LiveSession {
             }
         }
         set(id, .query(sql, .running))
-        if changes { return await change(sql, entry: id) }
+        if changes { return await change(sql, on: place, entry: id) }
         do {
-            let result = try await using { try await $0.run(sql: sql) }
+            let result = try await using { try await $0.run(sql: sql, on: place) }
             let shown = Array(result.rows.prefix(Self.rowsForClaude))
             let preview = copyText(.chat, columns: result.columns, rows: Array(shown.prefix(20))).text
             set(id, .query(sql, .done(preview: preview, rows: result.rows.count)))
@@ -265,11 +267,11 @@ public final class ClaudeChat: LiveSession {
         }
     }
 
-    private func change(_ sql: String, entry id: Int) async -> ToolReply {
+    private func change(_ sql: String, on place: String?, entry id: Int) async -> ToolReply {
         isWriting = true
         defer { isWriting = false }
         do {
-            let rows = Int(try await using { try await $0.change(sql: sql) }.affectedRows)
+            let rows = Int(try await using { try await $0.change(sql: sql, on: place) }.affectedRows)
             set(id, .query(sql, .changed(rows: rows)))
             return ToolReply(text: "\(rows) rows affected", isError: false)
         } catch {
@@ -291,7 +293,7 @@ public final class ClaudeChat: LiveSession {
 
     /// The tools connect again by themselves.
     func sleep() async {
-        guard isConnected, !idle.isBusy else { return }
+        guard isConnected, !idle.isBusy, await idle.staysUnused(during: { await !tools.holdsTransaction() }) else { return }
         isConnected = false
         await tools.close()
     }

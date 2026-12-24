@@ -4,11 +4,15 @@ import Foundation
 /// What Claude can do with a database: look, read and, where it can, change what the user accepts.
 public protocol DatabaseTools: Sendable {
     var canChange: Bool { get }
-    /// Runs one statement the user has accepted, once. Never one that removes data.
-    func change(sql: String) async throws -> QueryResult
+    /// Where a statement proposed now would run, for the user to know what they accept.
+    @MainActor var place: String? { get }
+    /// Runs one statement the user has accepted, once, on the place they were shown. Never one that removes data.
+    func change(sql: String, on place: String?) async throws -> QueryResult
     func tables() async throws -> String
     func describe(table: String) async throws -> String
-    func run(sql: String) async throws -> QueryResult
+    func run(sql: String, on place: String?) async throws -> QueryResult
+    /// Whether closing the connection would undo something. Yes when in doubt.
+    func holdsTransaction() async -> Bool
     func cancel() async
     func close() async
 }
@@ -29,6 +33,9 @@ func removalRefusal(_ sql: String) -> ToolRefusal? {
 /// Why a statement cannot be proposed as a change, if it cannot.
 func changeRefusal(_ sql: String) -> ToolRefusal? {
     if let refusal = removalRefusal(sql) { return refusal }
+    if namesDynamicSql(sql: sql) {
+        return ToolRefusal(errorDescription: "PREPARE and EXECUTE are never run from here. Write the statement itself.")
+    }
     if splitStatements(sql: sql).count != 1 { return ToolRefusal(errorDescription: "Only a single statement can be run.") }
     if reviewSql(sql: sql).kind == .read { return ToolRefusal(errorDescription: "This only reads: use run_query.") }
     if usedDatabase(sql: sql) != nil {
@@ -67,12 +74,17 @@ public actor MariaTools: DatabaseTools {
         self.database = database
     }
 
-    /// Runs on the connection, on the database the tab is looking at. A lost one is opened again next time.
-    private func connected<T: Sendable>(_ work: (any MariaService, String) async throws -> T) async throws -> T {
+    @MainActor public var place: String? { database() ?? config.database }
+
+    /// Runs on the connection, on that database or the one the tab is looking at. A lost connection is opened
+    /// again next time.
+    private func connected<T: Sendable>(on place: String? = nil, _ work: (any MariaService, String) async throws -> T) async throws -> T {
         do {
             if service == nil { service = try await connector(config) }
             let service = service!
-            guard let name = await database() ?? config.database, !name.isEmpty else {
+            var name = place ?? ""
+            if name.isEmpty { name = await self.place ?? "" }
+            guard !name.isEmpty else {
                 throw ToolRefusal(errorDescription: "No database is chosen in the tab.")
             }
             if used != name {
@@ -113,24 +125,24 @@ public actor MariaTools: DatabaseTools {
 
     public nonisolated var canChange: Bool { true }
 
-    public func change(sql: String) async throws -> QueryResult {
+    public func change(sql: String, on place: String?) async throws -> QueryResult {
         if let refusal = changeRefusal(sql) { throw refusal }
-        return try await send(sql, access: .readWrite)
+        return try await send(sql, on: place, access: .readWrite)
     }
 
-    public func run(sql: String) async throws -> QueryResult {
+    public func run(sql: String, on place: String?) async throws -> QueryResult {
         if let refusal = removalRefusal(sql) { throw refusal }
         // A read-only transaction still lets KILL and SET GLOBAL through, so the statement is checked too.
         guard classify(sql: sql) == .read else {
             throw ToolRefusal(errorDescription: "Only a single statement that reads can be run.")
         }
         if let refusal = lockRefusal(sql) { throw refusal }
-        return try await send("SET STATEMENT max_statement_time = 30 FOR \(sql)", access: .readOnly)
+        return try await send("SET STATEMENT max_statement_time = 30 FOR \(sql)", on: place, access: .readOnly)
     }
 
-    private func send(_ sql: String, access: Access) async throws -> QueryResult {
+    private func send(_ sql: String, on place: String?, access: Access) async throws -> QueryResult {
         let asked = cancels
-        return try await connected { service, _ in
+        return try await connected(on: place) { service, _ in
             // Stopped while connecting: there was nothing to kill yet, so do not start.
             guard asked == cancels else { throw ToolRefusal(errorDescription: "Cancelled.") }
             running = true
@@ -143,6 +155,11 @@ public actor MariaTools: DatabaseTools {
         cancels += 1
         // One that fails leaves the query to its time limit.
         if running { try? await service?.cancel() }
+    }
+
+    public func holdsTransaction() async -> Bool {
+        guard let service else { return false }
+        return (try? await service.holdsTransaction()) ?? true
     }
 
     public func close() async {
@@ -188,11 +205,15 @@ public actor ClickHouseTools: DatabaseTools {
 
     public nonisolated var canChange: Bool { false }
 
-    public func change(sql: String) async throws -> QueryResult {
+    @MainActor public var place: String? { config.database }
+
+    public func holdsTransaction() async -> Bool { false }
+
+    public func change(sql: String, on place: String?) async throws -> QueryResult {
         throw ToolRefusal(errorDescription: "ClickHouse is read only here.")
     }
 
-    public func run(sql: String) async throws -> QueryResult {
+    public func run(sql: String, on place: String?) async throws -> QueryResult {
         if let refusal = removalRefusal(sql) { throw refusal }
         let asked = cancels
         let service = try await connected()

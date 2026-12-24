@@ -154,8 +154,11 @@ public final class TabSession {
         await dropService()
     }
 
+    /// An open transaction keeps the connection, since closing it would undo it. So does not knowing.
     func sleep() async {
-        guard service != nil, !idle.isBusy else { return }
+        guard let service, !idle.isBusy,
+              await idle.staysUnused(during: { (try? await service.holdsTransaction()) == false }),
+              !closed, self.service != nil else { return }
         sleeper.fallAsleep()
         await dropService()
     }
@@ -414,10 +417,14 @@ public final class TabSession {
         (wasStopped, killed) = (false, false)
         writes = access == .readWrite && usedDatabase(sql: statement) == nil
         idle.begin()
-        defer {
-            (running, writes) = (nil, false)
-            idle.end()
-        }
+        await send(statement, access: access)
+        // However it ended, a Kill still on its way would stop what runs next.
+        _ = await cancelling?.result
+        (running, writes) = (nil, false)
+        idle.end()
+    }
+
+    private func send(_ statement: String, access: Access) async {
         guard let service = await awake() else { return }
         queryError = nil
         guard running?.isStopping != true else {

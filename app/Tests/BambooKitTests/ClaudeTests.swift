@@ -132,7 +132,7 @@ final class FakeClaude: ClaudeProcess {
     _ = try await tools.tables()
     #expect(fake.log.withLock { $0.connects } == 2 && fake.log.withLock { $0.runs.filter { $0.0.hasPrefix("USE") }.count } == 2)
     for sql in ["SELECT * FROM people LOCK IN SHARE MODE", "SELECT get_lock('deploy', 10)"] {
-        await #expect(throws: (any Error).self, "\(sql)") { try await tools.run(sql: sql) }
+        await #expect(throws: (any Error).self, "\(sql)") { try await tools.run(sql: sql, on: nil) }
     }
 }
 
@@ -146,7 +146,7 @@ final class FakeClaude: ClaudeProcess {
         for await _ in gate { break }
         return try await fake.connector(config)
     }
-    let work = Task { try await tools.run(sql: "SELECT late") }
+    let work = Task { try await tools.run(sql: "SELECT late", on: nil) }
     for await _ in arrived { break }
     await tools.cancel()
     open.yield()
@@ -159,7 +159,7 @@ final class FakeClaude: ClaudeProcess {
     fake.isConfined.withLock { $0 = false }
     let config = clickHouseConfig(Connection(groupID: UUID(), name: "c", engine: .clickhouse, host: "h", port: 8123), password: nil)
     let tools = ClickHouseTools(config: config, connector: fake.connector)
-    await #expect(throws: (any Error).self) { try await tools.run(sql: "SELECT 1") }
+    await #expect(throws: (any Error).self) { try await tools.run(sql: "SELECT 1", on: nil) }
     #expect(fake.calls.withLock { !$0.contains("SELECT 1") })
     let long = clipped(String(repeating: "t\n", count: 100_000))
     #expect(long.count < 41_000 && long.contains("cut"))
@@ -172,14 +172,16 @@ final class FakeTools: DatabaseTools {
     let cancels = Mutex(0)
     let closes = Mutex(0)
     init(canChange: Bool = true) { self.canChange = canChange }
-    func change(sql: String) async throws -> QueryResult {
+    @MainActor var place: String? { "shop" }
+    func holdsTransaction() async -> Bool { false }
+    func change(sql: String, on place: String?) async throws -> QueryResult {
         changed.withLock { $0.append(sql) }
         if sql.contains("lost") { throw CoreError.ConnectionLost(message: "gone") }
         return QueryResult(columns: [], rows: [], capped: false, affectedRows: 3, elapsedMs: 1, target: .readOnly(reason: ""))
     }
     func tables() async throws -> String { "orders" }
     func describe(table: String) async throws -> String { "id int" }
-    func run(sql: String) async throws -> QueryResult {
+    func run(sql: String, on place: String?) async throws -> QueryResult {
         ran.withLock { $0.append(sql) }
         if sql == "SELECT bad" { throw CoreError.Database(message: "no such column") }
         let rows = (0..<150).map { [Cell.text(value: "\($0)", truncated: false)] }
@@ -298,6 +300,9 @@ final class FakeTools: DatabaseTools {
 private let removals = [
     "DELETE FROM t WHERE id=1", "drop table t", "TRUNCATE t", "ALTER TABLE t DROP COLUMN a", "SELECT 'drop'",
     "EXECUTE IMMEDIATE 'DROP TABLE t'", "CREATE OR REPLACE TABLE t (a int)", "/*! DROP TABLE t */",
+    "SET STATEMENT max_statement_time=5 FOR CREATE OR REPLACE TABLE t (id INT)", "CREATE /*!OR REPLACE*/ TABLE t (id INT)",
+    "EXECUTE IMMEDIATE 'CREATE OR REPLACE TABLE t (id INT)'", "ALTER IGNORE TABLE t ADD UNIQUE (a)",
+    "/*!50000DROP TABLE t */",
 ]
 
 @Test @MainActor func claudeNeverRemoves() async throws {
@@ -317,10 +322,10 @@ private let removals = [
     let mariaTools = MariaTools(config: testConfig, connector: maria.connector, database: { "shop" })
     let houseTools = ClickHouseTools(config: config, connector: house.connector)
     for sql in removals {
-        await #expect(throws: (any Error).self, "\(sql)") { try await mariaTools.run(sql: sql) }
-        await #expect(throws: (any Error).self, "\(sql)") { try await mariaTools.change(sql: sql) }
-        await #expect(throws: (any Error).self, "\(sql)") { try await houseTools.run(sql: sql) }
-        await #expect(throws: (any Error).self, "\(sql)") { try await houseTools.change(sql: sql) }
+        await #expect(throws: (any Error).self, "\(sql)") { try await mariaTools.run(sql: sql, on: nil) }
+        await #expect(throws: (any Error).self, "\(sql)") { try await mariaTools.change(sql: sql, on: nil) }
+        await #expect(throws: (any Error).self, "\(sql)") { try await houseTools.run(sql: sql, on: nil) }
+        await #expect(throws: (any Error).self, "\(sql)") { try await houseTools.change(sql: sql, on: nil) }
     }
     #expect(maria.log.withLock { $0.runs.isEmpty } && house.calls.withLock { $0.isEmpty })
 }
@@ -329,7 +334,8 @@ private let removals = [
     let (chat, _, tools) = chat()
     for (tool, sql) in [("run_query", "INSERT INTO t VALUES (1)"), ("run_query", "CALL p()"), ("run_change", "SELECT 1"),
                         ("run_change", "USE other"), ("run_change", "INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)"),
-                        ("run_change", "")] {
+                        ("run_change", ""), ("run_change", #"EXECUTE IMMEDIATE 'DR\OP TABLE t'"#),
+                        ("run_change", "PREPARE s FROM @a")] {
         #expect(await chat.call(tool, ["sql": sql]).isError, "\(tool) \(sql)")
     }
     #expect(tools.ran.withLock { $0.isEmpty } && tools.changed.withLock { $0.isEmpty } && chat.waiting == nil)
@@ -342,7 +348,7 @@ private let removals = [
     for allow in [false, true] {
         let asked = Task { await chat.call("run_change", ["sql": sql]) }
         await settle { chat.waiting != nil }
-        #expect(chat.entries.last?.kind == .query(sql, .waiting(given: 0, total: 1, kind: .change)))
+        #expect(chat.entries.last?.kind == .query(sql, .waiting(given: 0, total: 1, kind: .change, place: "shop")))
         #expect(tools.changed.withLock { $0.isEmpty })
         if let id = chat.waiting { chat.answer(id, allow: allow) }
         let answer = await asked.value
@@ -359,7 +365,7 @@ private let removals = [
     await settle { chat.waiting != nil }
     if let id = chat.waiting { chat.answer(id, allow: true) }
     await settle { chat.waiting != nil }
-    #expect(chat.entries.last?.kind == .query("UPDATE t SET a = 1", .waiting(given: 1, total: 2, kind: .wideUpdate)))
+    #expect(chat.entries.last?.kind == .query("UPDATE t SET a = 1", .waiting(given: 1, total: 2, kind: .wideUpdate, place: "shop")))
     #expect(tools.changed.withLock { $0.isEmpty })
     if let id = chat.waiting { chat.answer(id, allow: true) }
     #expect(await !asked.value.isError && tools.changed.withLock { $0.count } == 1)
@@ -370,7 +376,7 @@ private let removals = [
     let (chat, _, tools) = chat()
     let asked = Task { await chat.call("run_change", ["sql": "CALL p()"]) }
     await settle { chat.waiting != nil }
-    #expect(chat.entries.last?.kind == .query("CALL p()", .waiting(given: 0, total: 1, kind: .unknown)))
+    #expect(chat.entries.last?.kind == .query("CALL p()", .waiting(given: 0, total: 1, kind: .unknown, place: "shop")))
     await chat.stop()
     #expect(await asked.value.isError && tools.changed.withLock { $0.isEmpty })
     await chat.close()
@@ -404,7 +410,22 @@ private let removals = [
 @Test @MainActor func anAcceptedChangeIsSentToWrite() async throws {
     let fake = FakeMaria()
     let tools = MariaTools(config: testConfig, connector: fake.connector, database: { "shop" })
-    _ = try await tools.change(sql: "INSERT INTO t VALUES (1)")
+    _ = try await tools.change(sql: "INSERT INTO t VALUES (1)", on: nil)
     #expect(fake.log.withLock { $0.runs.map(\.0) } == ["USE `shop`", "INSERT INTO t VALUES (1)"])
     #expect(fake.log.withLock { $0.runs.last?.1 } == .readWrite)
+}
+
+/// The user looks at another database before answering.
+@Test @MainActor func aChangeRunsOnTheDatabaseItWasProposedFor() async {
+    let fake = FakeMaria()
+    let shown = Mutex<String?>("dev")
+    let tools = MariaTools(config: testConfig, connector: fake.connector, database: { shown.withLock { $0 } })
+    let chat = ClaudeChat(engine: "MariaDB", tools: tools, levels: { .careful }) { _, _, _ in FakeClaude() }
+    let asked = Task { await chat.call("run_change", ["sql": "UPDATE t SET a = 1 WHERE id = 1"]) }
+    await settle { chat.waiting != nil }
+    shown.withLock { $0 = "prod" }
+    if let id = chat.waiting { chat.answer(id, allow: true) }
+    #expect(await !asked.value.isError)
+    #expect(fake.log.withLock { $0.runs.map(\.0) } == ["USE `dev`", "UPDATE t SET a = 1 WHERE id = 1"])
+    await chat.close()
 }
