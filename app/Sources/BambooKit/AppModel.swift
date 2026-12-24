@@ -159,11 +159,7 @@ public final class AppModel {
         if let existing = sessions[tabID] { return existing.session as? TabSession }
 
         let config = mariaConfig(connection, password: storedPassword(connection.id))
-        let groupID = connection.groupID
-        let session = TabSession(config: config, connector: maria) { [weak self] in
-            // An unknown group is treated as one that asks.
-            self?.workspace.groups.first { $0.id == groupID }?.confirmsWrites ?? true
-        }
+        let session = TabSession(config: config, connector: maria, levels: levels(connection.groupID))
         session.restore(database: tab.database, table: tab.table, mode: tab.mode ?? .content)
         session.onViewChange = { [weak self] database, table, mode in
             self?.mutate { $0.setView(database: database, table: table, mode: mode, tab: tabID) }
@@ -171,6 +167,11 @@ public final class AppModel {
         session.onRun = recorder(connection.id)
         sessions[tabID] = (connection, session)
         return session
+    }
+
+    /// What a group asks before running, as it is set at the time.
+    private func levels(_ groupID: UUID) -> () -> ConfirmationLevels {
+        { [weak self] in self?.workspace.groups.first { $0.id == groupID }?.levels ?? .careful }
     }
 
     /// The same for a Redis tab. Nil for other engines.
@@ -210,7 +211,7 @@ public final class AppModel {
         if let existing = sessions[tabID] { return existing.session as? ClickHouseTabSession }
 
         let session = ClickHouseTabSession(config: clickHouseConfig(connection, password: storedPassword(connection.id)),
-                                           connector: clickhouse)
+                                           connector: clickhouse, levels: levels(connection.groupID))
         session.onRun = recorder(connection.id)
         sessions[tabID] = (connection, session)
         return session
@@ -240,7 +241,7 @@ public final class AppModel {
         let groupID = connection.groupID
         let chat = ClaudeChat(engine: engine, tools: tools, asksFirst: { [weak self] in
             // An unknown group is treated as one that asks.
-            self?.workspace.groups.first { $0.id == groupID }?.confirmsWrites ?? true
+            self?.workspace.groups.first { $0.id == groupID }?.agent.reads != Confirmations.none
         }, launcher: claude)
         chats[tabID] = (connection, chat)
         return chat

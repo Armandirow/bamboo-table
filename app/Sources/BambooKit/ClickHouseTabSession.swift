@@ -32,6 +32,8 @@ public final class ClickHouseTabSession: LiveSession {
     public private(set) var queryResult: ChAnswer?
     public var queryError: String?
     public private(set) var isRunning = false
+    /// A statement waiting for the user to allow it.
+    public private(set) var confirmation: PendingRun?
     public var showsChart = false
     public var sidebarShowsSaved = false
     /// Text waiting to be put in the editor.
@@ -44,6 +46,7 @@ public final class ClickHouseTabSession: LiveSession {
     var pendingCount: Int { 0 }
 
     @ObservationIgnored private let connector: ClickHouseConnector
+    @ObservationIgnored private let levels: () -> ConfirmationLevels
     @ObservationIgnored private var service: (any ClickHouseService)?
     @ObservationIgnored private var started = false
     @ObservationIgnored private var closed = false
@@ -54,9 +57,11 @@ public final class ClickHouseTabSession: LiveSession {
     @ObservationIgnored private var queryID: String?
     @ObservationIgnored private var previewID: String?
 
-    public init(config: ClickHouseConfig, connector: @escaping ClickHouseConnector) {
+    public init(config: ClickHouseConfig, connector: @escaping ClickHouseConnector,
+                levels: @escaping () -> ConfirmationLevels) {
         self.config = config
         self.connector = connector
+        self.levels = levels
     }
 
     private var database: String { config.database.flatMap { $0.isEmpty ? nil : $0 } ?? "default" }
@@ -222,7 +227,29 @@ public final class ClickHouseTabSession: LiveSession {
     }
 
     public func run(sql: String, selection: NSRange) async {
-        guard !isRunning, service != nil, let statement = statement(in: sql, selection: selection) else { return }
+        guard !isRunning, confirmation == nil, service != nil,
+              let statement = statement(in: sql, selection: selection) else { return }
+        // The core sends nothing but reads here.
+        let review = SqlReview(kind: .read, verb: "", target: nil, needsName: false)
+        let total = levels().confirmations(for: .read, by: .user) ?? 2
+        if total == 0 {
+            await execute(statement)
+        } else {
+            confirmation = PendingRun(statement: statement, review: review, total: total)
+        }
+    }
+
+    /// Gives one confirmation; the last one runs the statement.
+    public func confirm(typed: String = "") async {
+        guard var pending = confirmation, !isRunning else { return }
+        let allowed = pending.confirm(typed: typed)
+        confirmation = allowed ? nil : pending
+        if allowed { await execute(pending.statement) }
+    }
+
+    public func decline() { confirmation = nil }
+
+    private func execute(_ statement: String) async {
         queryAsked += 1
         let (asked, id) = (queryAsked, UUID().uuidString)
         queryID = id

@@ -27,8 +27,12 @@ public struct ConnectionGroup: Identifiable, Codable, Equatable, Sendable {
     public var name: String
     public var colorHex: String
     public var showsBanner: Bool
-    public var confirmsWrites: Bool
+    /// What versions before the levels read; `levels` keeps it in step.
+    public private(set) var confirmsWrites: Bool
     public var isCollapsed: Bool
+    // Optional so that files saved without them still load.
+    private var userLevels: ConfirmationLevels?
+    private var agentLevels: ConfirmationLevels?
 
     public init(id: UUID = UUID(), name: String, colorHex: String, showsBanner: Bool = false,
                 confirmsWrites: Bool = false, isCollapsed: Bool = false) {
@@ -38,6 +42,24 @@ public struct ConnectionGroup: Identifiable, Codable, Equatable, Sendable {
         self.showsBanner = showsBanner
         self.confirmsWrites = confirmsWrites
         self.isCollapsed = isCollapsed
+    }
+
+    /// What is asked of the user for their own statements.
+    public var levels: ConfirmationLevels {
+        get { userLevels ?? ConfirmationLevels(reads: .none, changes: confirmsWrites ? .once : .none) }
+        set {
+            userLevels = newValue
+            confirmsWrites = newValue.changes != .none
+        }
+    }
+
+    /// The same for what Claude wants to run. Its changes always ask.
+    public var agent: ConfirmationLevels {
+        get { agentLevels ?? .careful }
+        set {
+            agentLevels = newValue
+            if newValue.changes == .none { agentLevels?.changes = .once }
+        }
     }
 }
 

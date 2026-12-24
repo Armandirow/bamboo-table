@@ -31,7 +31,11 @@ struct GroupSettingsSheet: View {
                     }
                 }
                 FormRow("Banner") { Toggle("Warning banner", isOn: $group.showsBanner).toggleStyle(.switch) }
-                FormRow("Writes") { Toggle("Confirm before write", isOn: $group.confirmsWrites).toggleStyle(.switch) }
+                confirmations("You", $group.levels, changes: Confirmations.allCases)
+                confirmations("Claude", $group.agent, changes: [.once, .twice])
+                Text("Removing data always asks you twice. Claude can never do it.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding([.horizontal, .top])
             HStack {
@@ -61,6 +65,27 @@ struct GroupSettingsSheet: View {
         } message: {
             Text(deleteWarning(openTabs: model.openTabCount(group: group.id), pending: model.pendingChanges(group: group.id),
                                "Its connections and saved passwords are removed."))
+        }
+    }
+
+    @ViewBuilder private func confirmations(_ who: String, _ levels: Binding<ConfirmationLevels>,
+                                            changes: [Confirmations]) -> some View {
+        Text("Ask before running: \(who)").fontWeight(.semibold).frame(maxWidth: .infinity, alignment: .leading)
+        FormRow("Reads") {
+            BambooSegmented(label: "\(who), reads", selection: levels.reads, segments: segments(Confirmations.allCases))
+        }
+        FormRow("Changes") {
+            BambooSegmented(label: "\(who), changes", selection: levels.changes, segments: segments(changes))
+        }
+    }
+
+    private func segments(_ choices: [Confirmations]) -> [(title: String, value: Confirmations)] {
+        choices.map { choice in
+            switch choice {
+            case .none: ("Never", choice)
+            case .once: ("Once", choice)
+            case .twice: ("Twice", choice)
+            }
         }
     }
 

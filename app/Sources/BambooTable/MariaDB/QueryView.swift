@@ -51,15 +51,8 @@ struct QueryView: View {
             Button("Save") { keep(statement) }
             Button("Cancel", role: .cancel) { bookmarking = nil }
         }
-        .alert("Run this statement?", isPresented: Binding(get: { session.confirmation != nil },
-                                                           // Only the buttons clear it, so Run still finds it.
-                                                           set: { _ in }),
-               presenting: session.confirmation) { _ in
-            Button("Run", role: .destructive) { Task { await session.confirm() } }
-            Button("Cancel", role: .cancel) { session.confirmation = nil }
-        } message: { statement in
-            Text("It can change data. It runs in \(session.database ?? "no database").\n\n\(statement.prefix(600))")
-        }
+        .confirmsRun(session.confirmation, in: session.database,
+                     confirm: { typed in Task { await session.confirm(typed: typed) } }, decline: session.decline)
     }
 
     private func keep(_ statement: String) {

@@ -17,6 +17,8 @@ private func runs(_ fake: FakeMaria) -> [String] {
     await session.run(sql: script, selection: caret(14))
     await session.run(sql: script, selection: caret(0))
     await session.run(sql: script, selection: caret((script as NSString).length))
+    await session.confirm()
+    await session.confirm()
     #expect(runs(fake) == ["SELECT '🎋'", "SELECT 1", "DELETE FROM people"])
     #expect(session.queryResult?.rows.count == 2)
 }
@@ -42,11 +44,11 @@ private func runs(_ fake: FakeMaria) -> [String] {
 @Test @MainActor func writeOnConfirmGroupWaitsForConfirmation() async {
     let fake = FakeMaria()
     let session = await connectedSession(fake, confirms: true)
-    await session.run(sql: "DELETE FROM people", selection: caret(0))
+    await session.run(sql: "INSERT INTO people VALUES (3)", selection: caret(0))
     #expect(runs(fake).isEmpty)
-    #expect(session.confirmation == "DELETE FROM people")
+    #expect(session.confirmation?.statement == "INSERT INTO people VALUES (3)")
     await session.confirm()
-    #expect(runs(fake) == ["DELETE FROM people"])
+    #expect(runs(fake) == ["INSERT INTO people VALUES (3)"])
     #expect(fake.log.withLock { $0.runs.last?.1 } == .readWrite)
     #expect(session.confirmation == nil)
 }
@@ -56,6 +58,7 @@ private func runs(_ fake: FakeMaria) -> [String] {
     let session = await connectedSession(fake, confirms: true)
     await session.run(sql: "DELETE FROM a; DELETE FROM b", selection: caret(0))
     await session.run(sql: "DELETE FROM a; DELETE FROM b", selection: caret(20))
+    await session.confirm()
     await session.confirm()
     #expect(runs(fake) == ["DELETE FROM a"])
 }
@@ -81,7 +84,7 @@ private func runs(_ fake: FakeMaria) -> [String] {
     let fake = FakeMaria()
     let session = await connectedSession(fake)
     fake.failure.withLock { $0 = .Database(message: "syntax") }
-    await session.run(sql: "SELEC", selection: caret(0))
+    await session.run(sql: "SELECT FROM", selection: caret(0))
     #expect(session.queryError == "syntax" && session.state == .ready && !session.isRunning)
 }
 
@@ -100,7 +103,7 @@ private func runs(_ fake: FakeMaria) -> [String] {
     let session = await connectedSession(fake)
     await session.run(sql: "SELECT 0", selection: caret(0))
     fake.failure.withLock { $0 = .ConnectionLost(message: "gone") }
-    await session.run(sql: "UPDATE t SET n = n + 1", selection: caret(0))
+    await session.run(sql: "UPDATE t SET n = n + 1 WHERE id = 1", selection: caret(0))
     #expect(session.state == .failed("Connection lost: gone The statement may or may not have run: check before running it again."))
 
     fake.failure.withLock { $0 = nil }
@@ -128,10 +131,10 @@ private func runs(_ fake: FakeMaria) -> [String] {
     let session = await connectedSession(fake, confirms: true)
     var sent: [String] = []
     session.onRun = { sent.append($0) }
-    await session.run(sql: "DELETE FROM people", selection: caret(0))
+    await session.run(sql: "INSERT INTO people VALUES (3)", selection: caret(0))
     #expect(sent.isEmpty)
     await session.confirm()
     fake.failure.withLock { $0 = .Database(message: "no") }
     await session.run(sql: "SELECT nope", selection: caret(0))
-    #expect(sent == ["DELETE FROM people", "SELECT nope"])
+    #expect(sent == ["INSERT INTO people VALUES (3)", "SELECT nope"])
 }

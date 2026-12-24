@@ -84,8 +84,11 @@ final class FakeMaria: MariaService {
 
 let testConfig = MariaConfig(host: "h", port: 3306, user: "u", password: nil, database: nil, tls: false, tunnel: nil)
 
-@MainActor func connectedSession(_ fake: FakeMaria, confirms: Bool = false) async -> TabSession {
-    let session = TabSession(config: testConfig, connector: fake.connector, confirmsWrites: { confirms })
+/// `confirms` asks once before changes; `levels` says it in full.
+@MainActor func connectedSession(_ fake: FakeMaria, confirms: Bool = false,
+                                 levels: ConfirmationLevels? = nil) async -> TabSession {
+    let levels = levels ?? ConfirmationLevels(reads: .none, changes: confirms ? .once : .none)
+    let session = TabSession(config: testConfig, connector: fake.connector, levels: { levels })
     await session.connect()
     return session
 }

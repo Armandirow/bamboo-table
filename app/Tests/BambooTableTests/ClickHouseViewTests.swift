@@ -26,7 +26,8 @@ private struct StubClickHouse: ClickHouseService {
     let store = WorkspaceStore(url: FileManager.default.temporaryDirectory.appending(path: "ch-\(UUID()).json"))
     let model = AppModel(store: store, secrets: InMemorySecretStore())
     let connection = Connection(groupID: UUID(), name: "c", engine: .clickhouse, host: "h", port: 8123)
-    let session = ClickHouseTabSession(config: clickHouseConfig(connection, password: nil)) { _ in StubClickHouse() }
+    let session = ClickHouseTabSession(config: clickHouseConfig(connection, password: nil), connector: { _ in StubClickHouse() },
+                                       levels: { ConfirmationLevels(reads: .none, changes: .none) })
     await session.connect()
     await session.select(table: "events")
 

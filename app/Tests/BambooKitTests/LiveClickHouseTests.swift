@@ -8,7 +8,8 @@ import Testing
 @MainActor func liveClickHouseReads() async throws {
     let config = ClickHouseConfig(host: "127.0.0.1", port: 38123, user: nil, password: "bamboo-test-pw",
                                   database: nil, tls: false, tunnel: nil)
-    let session = ClickHouseTabSession(config: config, connector: RustClickHouse.connect)
+    let session = ClickHouseTabSession(config: config, connector: RustClickHouse.connect,
+                                       levels: { ConfirmationLevels(reads: .none, changes: .none) })
     await session.connect()
     #expect(session.state == .ready && session.errorMessage == nil)
     await session.run(sql: "SELECT number FROM numbers(3)", selection: NSRange())

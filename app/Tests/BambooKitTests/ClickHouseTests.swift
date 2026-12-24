@@ -58,7 +58,8 @@ final class FakeClickHouse: ClickHouseService {
 
 @MainActor private func connected(_ fake: FakeClickHouse) async -> ClickHouseTabSession {
     let connection = Connection(groupID: UUID(), name: "c", engine: .clickhouse, host: "h", port: 8123)
-    let session = ClickHouseTabSession(config: clickHouseConfig(connection, password: nil), connector: fake.connector)
+    let session = ClickHouseTabSession(config: clickHouseConfig(connection, password: nil), connector: fake.connector,
+                                       levels: { ConfirmationLevels(reads: .none, changes: .none) })
     await session.connect()
     return session
 }

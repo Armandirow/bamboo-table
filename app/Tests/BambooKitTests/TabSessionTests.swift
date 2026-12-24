@@ -55,7 +55,7 @@ import Testing
 
 @Test @MainActor func savedViewIsRestored() async {
     let fake = FakeMaria()
-    let session = TabSession(config: testConfig, connector: fake.connector, confirmsWrites: { false })
+    let session = TabSession(config: testConfig, connector: fake.connector, levels: { ConfirmationLevels(reads: .none, changes: .none) })
     session.restore(database: "shop", table: "people", mode: .structure)
     await session.connect()
     #expect(session.table == "people" && session.mode == .structure)

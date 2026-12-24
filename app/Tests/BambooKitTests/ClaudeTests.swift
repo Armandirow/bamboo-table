@@ -139,13 +139,15 @@ final class FakeClaude: ClaudeProcess {
 @Test @MainActor func aCancelledQueryIsNotSentAfterConnecting() async throws {
     let fake = FakeClickHouse()
     let (gate, open) = AsyncStream.makeStream(of: Void.self)
+    let (arrived, arrive) = AsyncStream.makeStream(of: Void.self)
     let config = clickHouseConfig(Connection(groupID: UUID(), name: "c", engine: .clickhouse, host: "h", port: 8123), password: nil)
     let tools = ClickHouseTools(config: config) { config in
+        arrive.yield()
         for await _ in gate { break }
         return try await fake.connector(config)
     }
     let work = Task { try await tools.run(sql: "SELECT late") }
-    try await Task.sleep(for: .milliseconds(20))
+    for await _ in arrived { break }
     await tools.cancel()
     open.yield()
     await #expect(throws: (any Error).self) { try await work.value }

@@ -15,7 +15,7 @@ import Testing
         _ = try await admin.run(sql, access: .readWrite)
     }
 
-    let session = TabSession(config: config, connector: RustMaria.connect, confirmsWrites: { false })
+    let session = TabSession(config: config, connector: RustMaria.connect, levels: { ConfirmationLevels(reads: .none, changes: .none) })
     session.restore(database: "bamboo_live", table: "t", mode: .content)
     await session.connect()
     let shape = try #require(session.content.flatMap(TableShape.init))

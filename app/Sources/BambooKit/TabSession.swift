@@ -63,7 +63,7 @@ public final class TabSession {
     public private(set) var isRunning = false
     public var queryError: String?
     /// A statement waiting for the user to allow it.
-    public var confirmation: String?
+    public private(set) var confirmation: PendingRun?
     /// Unwritten changes, by table. They survive switching tables and reconnecting.
     public private(set) var edits: [TableID: EditBuffer] = [:]
     public private(set) var isApplying = false
@@ -77,17 +77,18 @@ public final class TabSession {
     @ObservationIgnored public var onViewChange: ((String?, String?, ViewMode) -> Void)?
     /// Told of each statement of the query view as it is sent.
     @ObservationIgnored public var onRun: ((String) -> Void)?
-    @ObservationIgnored let confirmsWrites: () -> Bool
+    @ObservationIgnored let levels: () -> ConfirmationLevels
     @ObservationIgnored private let connector: MariaConnector
     @ObservationIgnored private(set) var service: (any MariaService)?
     /// Bumped whenever what is shown changes, so late answers are thrown away.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var started = false
 
-    public init(config: MariaConfig, connector: @escaping MariaConnector, confirmsWrites: @escaping () -> Bool) {
+    public init(config: MariaConfig, connector: @escaping MariaConnector,
+                levels: @escaping () -> ConfirmationLevels) {
         self.config = config
         self.connector = connector
-        self.confirmsWrites = confirmsWrites
+        self.levels = levels
     }
 
     /// Sets what to show once connected.
@@ -309,18 +310,27 @@ public final class TabSession {
     /// Runs the selection, or else the statement at the cursor. `selection` counts UTF-16 units.
     public func run(sql: String, selection: NSRange) async {
         guard !isRunning, confirmation == nil, service != nil, let statement = statement(in: sql, selection: selection) else { return }
-        guard confirmsWrites() else { return await execute(statement, access: .readWrite) }
-        if classify(sql: statement) == .read {
-            await execute(statement, access: .readOnly)
-        } else {
-            confirmation = statement
-        }
+        // Choosing a database changes nothing.
+        guard usedDatabase(sql: statement) == nil else { return await execute(statement, access: .readWrite) }
+        let review = reviewSql(sql: statement)
+        let total = levels().confirmations(for: review.kind, by: .user) ?? 2
+        let pending = PendingRun(statement: statement, review: review, total: total)
+        if total == 0 { await execute(pending) } else { confirmation = pending }
     }
 
-    public func confirm() async {
-        guard let statement = confirmation, !isRunning else { return }
-        confirmation = nil
-        await execute(statement, access: .readWrite)
+    /// Gives one confirmation; the last one runs the statement.
+    public func confirm(typed: String = "") async {
+        guard var pending = confirmation, !isRunning else { return }
+        let allowed = pending.confirm(typed: typed)
+        confirmation = allowed ? nil : pending
+        if allowed { await execute(pending) }
+    }
+
+    public func decline() { confirmation = nil }
+
+    /// Reads are held to reading, so a function that writes cannot pass for one.
+    private func execute(_ pending: PendingRun) async {
+        await execute(pending.statement, access: pending.review.kind == .read ? .readOnly : .readWrite)
     }
 
     public func cancel() async {
@@ -382,7 +392,7 @@ public final class TabSession {
 
     // MARK: Editing
 
-    public var writesAreImmediate: Bool { !confirmsWrites() }
+    public var writesAreImmediate: Bool { levels().changes == .none }
 
     public var pendingCount: Int { edits.values.reduce(0) { $0 + $1.changes.count } }
 
