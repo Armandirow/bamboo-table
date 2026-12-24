@@ -15,13 +15,14 @@ use crate::CoreError;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Runs ssh and kills it as soon as our end of stdin closes, which also covers
-/// this process quitting or crashing.
+/// this process quitting or crashing. With SIGKILL: the system's threads, which
+/// we may be called on, block every other signal, and ssh inherits that.
 const SUPERVISOR: &str = r#"exec 3<&0
 /usr/bin/ssh "$@" </dev/null 3<&- & ssh=$!
 # `read` is a builtin, so killing the watcher leaves no process holding our pipes.
-{ read -r _ <&3; kill $ssh; } >/dev/null 2>&1 & watcher=$!
+{ read -r _ <&3; kill -KILL $ssh; } >/dev/null 2>&1 & watcher=$!
 wait $ssh; status=$?
-kill $watcher 2>/dev/null
+kill -KILL $watcher 2>/dev/null
 exit $status"#;
 
 #[derive(Clone, uniffi::Record)]

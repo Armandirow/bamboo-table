@@ -17,7 +17,7 @@ An anti-goal: data lost through a slip of the finger, or because the agent decid
 
 ## 1. Connections
 
-- **Quitting** stops running queries, then closes connections, SSH tunnels and Claude. It takes 3 seconds at most, then the app quits anyway. If a write is running, the app asks first.
+- **Quitting** stops running queries, then closes connections, SSH tunnels and Claude. It takes 3 seconds at most, then the app quits anyway. If a write is running, the app asks first. ssh is ended with SIGKILL, because it inherits blocked signals from the system's threads and would outlive the app.
 - **Idle timeout**, for the whole app, in a new Settings window (⌘,): Never, 5, 15, 30 or 60 minutes. Default 5.
 - **Dot**: each tab in the sidebar shows how its own connection is. Green: open. Grey: not opened yet, being opened, or closed for inactivity. Red: it could not be opened, or was lost. Claude's connection does not count.
 - Each tab has its own clock; Claude's connection has another. Any request restarts it, Redis auto-refresh included.

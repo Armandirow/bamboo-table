@@ -60,6 +60,25 @@ async fn process_gone_after_close() {
     assert_eq!(processes(&cfg), 0);
 }
 
+/// The threads macOS gives the app block signals, and what they start inherits that.
+#[tokio::test]
+#[ignore]
+async fn process_gone_after_close_when_signals_are_blocked() {
+    unsafe {
+        let mut every = std::mem::zeroed();
+        libc::sigfillset(&mut every);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &every, std::ptr::null_mut());
+    }
+    let cfg = tunnel_config("blocked");
+    let tunnel = open_tunnel(&cfg, TARGET, 3306).await.unwrap();
+    assert_eq!(processes(&cfg), 1);
+    drop(tunnel);
+    settle().await;
+    let left = processes(&cfg);
+    Command::new("pkill").args(["-KILL", "-f", &format!("^/usr/bin/ssh .*{}", cfg.config_file.unwrap())]).status().unwrap();
+    assert_eq!(left, 0);
+}
+
 #[tokio::test]
 #[ignore]
 async fn bad_key_is_tunnel_error_with_reason() {

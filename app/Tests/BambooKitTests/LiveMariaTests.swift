@@ -67,3 +67,30 @@ import Testing
     _ = try await maria.run("DROP DATABASE bamboo_open", access: .readWrite)
     await maria.close()
 }
+
+/// Leaves no ssh behind: the system's threads block the signals that would end it.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["BAMBOO_LIVE_DB"] != nil))
+func liveTunnelEndsWithItsConnection() async throws {
+    let folder = URL(filePath: #filePath).appending(path: "../../../../core/target/test-ssh").standardized
+    let copy = folder.appending(path: "config-app-\(UUID().uuidString)")
+    try FileManager.default.copyItem(at: folder.appending(path: "config"), to: copy)
+    defer { try? FileManager.default.removeItem(at: copy) }
+    func ssh(_ tool: String, _ options: [String]) throws -> Int {
+        let (process, pipe) = (Process(), Pipe())
+        process.executableURL = URL(filePath: "/usr/bin/\(tool)")
+        process.arguments = options + ["-f", "^/usr/bin/ssh .*\(copy.lastPathComponent)"]
+        process.standardOutput = pipe
+        try process.run()
+        process.waitUntilExit()
+        return String(decoding: pipe.fileHandleForReading.availableData, as: UTF8.self).split(separator: "\n").count
+    }
+    let service = try await RustMaria.connect(MariaConfig(
+        host: "bambootable-test-mariadb", port: 3306, user: "root", password: "bamboo-test-pw", database: nil, tls: false,
+        tunnel: TunnelConfig(host: "testssh", user: nil, port: nil, configFile: copy.path)))
+    #expect(try ssh("pgrep", []) == 1)
+    await service.close()
+    try await Task.sleep(for: .seconds(1))
+    let left = try ssh("pgrep", [])
+    _ = try ssh("pkill", ["-KILL"])
+    #expect(left == 0)
+}
