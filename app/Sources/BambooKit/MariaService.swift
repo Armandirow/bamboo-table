@@ -30,7 +30,7 @@ public protocol MariaService: Sendable {
     func run(_ sql: String, access: Access) async throws -> QueryResult
     func browse(database: String, table: String, filter: String?, sort: Sort?, offset: Int) async throws -> QueryResult
     func count(database: String, table: String, filter: String?) async throws -> UInt64
-    func cancel() async
+    func cancel() async throws
     func apply(_ changes: [RowChange]) async throws
     func close() async
 }
@@ -73,10 +73,7 @@ public struct RustMaria: MariaService {
         try await session.count(database: database, table: table, filter: filter)
     }
 
-    public func cancel() async {
-        // A cancel that fails leaves the query running, which the UI still shows.
-        try? await session.cancel()
-    }
+    public func cancel() async throws { try await session.cancel() }
 
     public func apply(_ changes: [RowChange]) async throws {
         _ = try await session.apply(changes: changes)

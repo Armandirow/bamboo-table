@@ -256,7 +256,9 @@ async fn stops_when_cancelled(config: ClickHouseConfig, mark: &str) {
     tokio::time::sleep(std::time::Duration::from_millis(700)).await;
     assert_eq!(run(&count).await.trim(), "1", "never started");
     session.cancel("slow".into());
-    assert!(work.await.unwrap().is_err());
+    // Said to be stopped, not only that it may still be running.
+    let outcome = work.await.unwrap();
+    assert!(matches!(&outcome, Err(CoreError::Database { message }) if message == "Cancelled"), "{:?}", outcome.err());
     for _ in 0..50 {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         if run(&count).await.trim() == "0" {
@@ -306,4 +308,15 @@ async fn says_whether_statements_are_confined() {
     ] {
         assert_eq!(ClickHouseSession::connect(config).await.unwrap().confined(), confined);
     }
+}
+
+#[test]
+fn a_kill_that_fails_is_told_unless_closing_was_enough() {
+    let refused = || Err(CoreError::Database { message: "no right".into() });
+    assert_eq!(super::session::stopped(Ok(()), false).to_string(), "Cancelled");
+    assert_eq!(super::session::stopped(refused(), true).to_string(), "Cancelled");
+    assert_eq!(
+        super::session::stopped(refused(), false).to_string(),
+        "The query may still be running on the server: no right"
+    );
 }

@@ -8,6 +8,7 @@ use std::time::Duration;
 use reqwest::Client;
 use serde_json::Value;
 use tokio::sync::Notify;
+use tokio::time::timeout;
 
 use super::reads;
 use crate::CoreError;
@@ -15,6 +16,9 @@ use crate::http::{self, Route};
 use crate::mariadb::{Cell, ResultColumn};
 use crate::tunnel::TunnelConfig;
 
+/// Has the server stop a query whose connection closes.
+const STOPS_ON_CLOSE: &str = "cancel_http_readonly_queries_on_client_close";
+const KILL_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bytes read of an answer.
 const ANSWER: usize = 20 * 1_048_576;
 const ROWS: usize = 10_000;
@@ -157,8 +161,9 @@ impl ClickHouseSession {
             _ = stop.notified() => {
                 // Closing the connection does not stop it for every account.
                 let kill = "KILL QUERY WHERE query_id = {id:String} ASYNC";
-                let _ = self.send(kill, &[("param_id", &unique)], None).await;
-                Err(database("Cancelled".into()))
+                let killed = timeout(KILL_TIMEOUT, self.send(kill, &[("param_id", &unique)], None)).await;
+                let closing_stops = self.settings.iter().any(|(name, _)| *name == STOPS_ON_CLOSE);
+                Err(stopped(killed.unwrap_or(Err(CoreError::Timeout)).map(|_| ()), closing_stops))
             }
         };
         self.running.lock().unwrap().remove(&id);
@@ -168,6 +173,14 @@ impl ClickHouseSession {
     /// Also works just before the statement of that id has started.
     pub fn cancel(&self, id: String) {
         self.stop(&id).notify_one();
+    }
+}
+
+/// What to say of a query given up on. Its connection is closed by then, which is enough for some servers.
+pub(super) fn stopped(killed: Result<(), CoreError>, closing_stops: bool) -> CoreError {
+    match killed {
+        Err(error) if !closing_stops => database(format!("The query may still be running on the server: {error}")),
+        _ => database("Cancelled".into()),
     }
 }
 
@@ -190,7 +203,7 @@ impl ClickHouseSession {
         };
         let mut settings = vec![
             // So that giving up on an answer stops the work.
-            ("cancel_http_readonly_queries_on_client_close", "1".to_string()),
+            (STOPS_ON_CLOSE, "1".to_string()),
             ("result_overflow_mode", "break".into()),
             ("output_format_json_quote_64bit_integers", "1".into()),
             ("output_format_json_quote_denormals", "1".into()),

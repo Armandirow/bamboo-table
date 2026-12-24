@@ -62,7 +62,10 @@ public final class TabSession {
     public var filter = ""
     public private(set) var sort: Sort?
     public private(set) var queryResult: QueryResult?
-    public private(set) var isRunning = false
+    public private(set) var running: RunningQuery?
+    public var isRunning: Bool { running != nil }
+    /// The last query was killed.
+    public private(set) var wasStopped = false
     public var queryError: String?
     /// A statement waiting for the user to allow it.
     public private(set) var confirmation: PendingRun?
@@ -75,6 +78,11 @@ public final class TabSession {
     @ObservationIgnored private var lastQuery: String?
     /// The statement running may change something.
     @ObservationIgnored private var writes = false
+    @ObservationIgnored private var cancelling: Task<Void, any Error>?
+    /// A Kill reached the server while the query ran.
+    @ObservationIgnored private var killed = false
+    /// How long a killed query may take to end before Kill is offered again.
+    @ObservationIgnored var killPatience = Duration.seconds(5)
     var isWriting: Bool { isApplying || writes }
     /// The database the connection was last told to use.
     @ObservationIgnored private var serverDatabase: String?
@@ -372,9 +380,26 @@ public final class TabSession {
         await execute(pending.statement, access: pending.review.kind == .read ? .readOnly : .readWrite)
     }
 
+    /// Kills the query. Until the server answers no other is sent, since it would be killed instead.
     public func cancel() async {
-        guard isRunning else { return }
-        await service?.cancel()
+        guard let query = running, !query.isStopping else { return }
+        running?.stopping(true)
+        // Still connecting: `execute` sees it before sending.
+        guard let service else { return }
+        let work = Task { try await service.cancel() }
+        cancelling = work
+        do {
+            try await work.value
+            killed = true
+            Task {
+                try? await Task.sleep(for: killPatience)
+                guard running?.since == query.since, running?.isStopping == true else { return }
+                running?.stopping(false, "The server has not stopped it yet.")
+            }
+        } catch {
+            running?.stopping(false, message(of: error))
+        }
+        cancelling = nil
     }
 
     /// The selection, or else the statement the cursor is in.
@@ -385,22 +410,34 @@ public final class TabSession {
     }
 
     private func execute(_ statement: String, access: Access) async {
-        isRunning = true
+        running = RunningQuery(sql: statement)
+        (wasStopped, killed) = (false, false)
         writes = access == .readWrite && usedDatabase(sql: statement) == nil
         idle.begin()
         defer {
-            (isRunning, writes) = (false, false)
+            (running, writes) = (nil, false)
             idle.end()
         }
         guard let service = await awake() else { return }
         queryError = nil
+        guard running?.isStopping != true else {
+            (queryResult, wasStopped) = (nil, true)
+            return
+        }
         onRun?(statement)
         do {
             if let database, database != serverDatabase {
                 _ = try await service.run("USE `\(database.replacingOccurrences(of: "`", with: "``"))`", access: .readWrite)
                 serverDatabase = database
             }
-            queryResult = try await service.run(statement, access: access)
+            guard running?.isStopping != true else {
+                (queryResult, wasStopped) = (nil, true)
+                return
+            }
+            let answer: Result<QueryResult, any Error>
+            do { answer = .success(try await service.run(statement, access: access)) } catch { answer = .failure(error) }
+            _ = await cancelling?.result
+            queryResult = try answer.get()
             lastQuery = statement
             if changesSchema(statement) {
                 await attempt { _ in try await loadTables() }
@@ -419,6 +456,8 @@ public final class TabSession {
                 if classify(sql: statement) == .write {
                     state = .failed("\(message(of: error)) The statement may or may not have run: check before running it again.")
                 }
+            } else if killed {
+                wasStopped = true
             } else {
                 queryError = message(of: error)
             }

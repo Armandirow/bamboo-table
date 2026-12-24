@@ -35,16 +35,15 @@ struct ClickHouseQueryView: View {
                     }
                     .keyboardShortcut("d")
                     .buttonStyle(.bambooPlain)
-                    if session.isRunning {
-                        ProgressView().controlSize(.small)
-                        Button("Cancel") { session.cancel() }.buttonStyle(.bambooPlain)
-                    }
                     Spacer()
                     summary
                 }
             }
             .frame(minHeight: 110, idealHeight: 170)
             results.frame(minHeight: 120, maxHeight: .infinity)
+                .overlay {
+                    if let query = session.running { RunningPanel(query: query) { session.cancel() } }
+                }
         }
         .alert("Name this bookmark", isPresented: Binding(get: { bookmarking != nil }, set: { _ in }),
                presenting: bookmarking) { statement in
@@ -84,9 +83,10 @@ struct ClickHouseQueryView: View {
                     DataGrid(result: result.grid, theme: theme, notify: { copyNote = $0 })
                 }
             }
+        } else if session.wasStopped {
+            ContentUnavailableView("Query stopped", systemImage: "stop.circle")
         } else {
-            ContentUnavailableView(session.isRunning ? "Running…" : "⌘↩ runs the statement at the cursor",
-                                   systemImage: "terminal")
+            ContentUnavailableView("⌘↩ runs the statement at the cursor", systemImage: "terminal")
         }
     }
 

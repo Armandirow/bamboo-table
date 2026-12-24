@@ -9,6 +9,7 @@ final class FakeMaria: MariaService {
         var connects = 0
         var columnLoads = 0
         var closes = 0
+        var cancels = 0
         var runs: [(String, Access)] = []
         var browses: [(table: String, filter: String?, sort: Sort?, offset: Int)] = []
         var applied: [[RowChange]] = []
@@ -21,6 +22,7 @@ final class FakeMaria: MariaService {
     let result = Mutex(FakeMaria.people)
     /// Run before a statement or a close is answered, and may wait or throw.
     let runHook = Mutex<(@Sendable (String) async throws -> Void)?>(nil)
+    let cancelHook = Mutex<(@Sendable () async throws -> Void)?>(nil)
     let closeHook = Mutex<(@Sendable () async -> Void)?>(nil)
     /// When set, browsing answers pages of a table this long.
     let tableSize = Mutex<Int?>(nil)
@@ -78,7 +80,10 @@ final class FakeMaria: MariaService {
         try check()
         return UInt64(tableSize.withLock { $0 } ?? result.withLock { $0.rows.count })
     }
-    func cancel() async {}
+    func cancel() async throws {
+        log.withLock { $0.cancels += 1 }
+        if let hook = cancelHook.withLock({ $0 }) { try await hook() }
+    }
     func apply(_ changes: [RowChange]) async throws {
         try check()
         log.withLock { $0.applied.append(changes) }

@@ -122,10 +122,15 @@ private func calls(_ fake: FakeClickHouse) -> [String] { fake.calls.withLock { $
     for await _ in arrived { break }
     #expect(session.isRunning)
     session.cancel()
-    #expect(!session.isRunning && fake.cancelled.withLock { $0.count } == 1)
+    session.cancel()
+    #expect(session.running?.isStopping == true && fake.cancelled.withLock { $0.count } == 1)
     open.yield()
     await work.value
     #expect(session.queryError == nil && session.queryResult == nil && session.state == .ready)
+    #expect(session.wasStopped && !session.isRunning)
+    fake.hook.withLock { $0 = nil }
+    await session.run(sql: "SELECT 1", selection: NSRange())
+    #expect(!session.wasStopped && session.queryResult != nil)
 }
 
 @Test @MainActor func clickHouseTabsLiveKeepHistoryAndClose() async throws {

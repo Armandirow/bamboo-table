@@ -34,16 +34,15 @@ struct QueryView: View {
                     }
                     .keyboardShortcut("d")
                     .buttonStyle(.bambooPlain)
-                    if session.isRunning {
-                        ProgressView().controlSize(.small)
-                        Button("Cancel") { Task { await session.cancel() } }.buttonStyle(.bambooPlain)
-                    }
                     Spacer()
                     summary
                 }
             }
             .frame(minHeight: 110, idealHeight: 170)
             results.frame(minHeight: 120, maxHeight: .infinity)
+                .overlay {
+                    if let query = session.running { RunningPanel(query: query) { Task { await session.cancel() } } }
+                }
         }
         .alert("Name this bookmark", isPresented: Binding(get: { bookmarking != nil }, set: { _ in }),
                presenting: bookmarking) { statement in
@@ -84,6 +83,8 @@ struct QueryView: View {
             } else {
                 EditableGrid(session: session, result: result, applies: $applies)
             }
+        } else if session.wasStopped {
+            ContentUnavailableView("Query stopped", systemImage: "stop.circle")
         } else {
             ContentUnavailableView("⌘↩ runs the statement at the cursor", systemImage: "terminal")
         }

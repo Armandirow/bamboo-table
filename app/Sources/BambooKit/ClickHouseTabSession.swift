@@ -33,7 +33,10 @@ public final class ClickHouseTabSession: LiveSession {
     public private(set) var isLoading = false
     public private(set) var queryResult: ChAnswer?
     public var queryError: String?
-    public private(set) var isRunning = false
+    public private(set) var running: RunningQuery?
+    public var isRunning: Bool { running != nil }
+    /// The last query was killed.
+    public private(set) var wasStopped = false
     /// A statement waiting for the user to allow it.
     public private(set) var confirmation: PendingRun?
     public var showsChart = false
@@ -56,7 +59,6 @@ public final class ClickHouseTabSession: LiveSession {
     @ObservationIgnored private var closed = false
     @ObservationIgnored private var link = 0
     // Bumped when what is wanted changes, so late answers are thrown away.
-    @ObservationIgnored private var queryAsked = 0
     @ObservationIgnored private var previewAsked = 0
     @ObservationIgnored private var queryID: String?
     @ObservationIgnored private var previewID: String?
@@ -279,25 +281,30 @@ public final class ClickHouseTabSession: LiveSession {
     public func decline() { confirmation = nil }
 
     private func execute(_ statement: String) async {
-        queryAsked += 1
-        let (asked, id) = (queryAsked, UUID().uuidString)
+        let id = UUID().uuidString
         queryID = id
-        isRunning = true
-        queryResult = nil
+        running = RunningQuery(sql: statement)
+        (queryResult, wasStopped) = (nil, false)
         onRun?(statement)
-        let found = await attempt(stale: { asked != queryAsked }, failed: { queryError = $0 }) {
-            try await $0.query(sql: statement, id: id)
+        let found = await attempt(failed: { reason in
+            if running?.isStopping == true, reason == Self.cancelled { wasStopped = true } else { queryError = reason }
+        }) {
+            // Killed while it was still connecting.
+            if running?.isStopping == true { throw CoreError.Database(message: Self.cancelled) }
+            return try await $0.query(sql: statement, id: id)
         }
-        guard asked == queryAsked else { return }
-        (isRunning, queryID) = (false, nil)
+        (running, queryID) = (nil, nil)
         queryResult = found
     }
 
+    /// What the core says of a query it stopped.
+    private static let cancelled = "Cancelled"
+
+    /// Kills the query, which then ends by itself or says why it could not be stopped.
     public func cancel() {
-        queryAsked += 1
-        isRunning = false
+        guard running?.isStopping == false else { return }
+        running?.isStopping = true
         if let queryID { service?.cancel(id: queryID) }
-        queryID = nil
     }
 
     public func refresh() async {

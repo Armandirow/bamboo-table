@@ -141,7 +141,8 @@ public actor MariaTools: DatabaseTools {
 
     public func cancel() async {
         cancels += 1
-        if running { await service?.cancel() }
+        // One that fails leaves the query to its time limit.
+        if running { try? await service?.cancel() }
     }
 
     public func close() async {
