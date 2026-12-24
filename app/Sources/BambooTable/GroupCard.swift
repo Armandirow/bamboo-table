@@ -110,6 +110,11 @@ struct TabRow: View {
                     }
                     Text(tab.title).fontWeight(isSelected ? .bold : .regular).lineLimit(1)
                     Spacer()
+                    if model.connectedTabs.contains(tab.id) {
+                        Circle().fill(.green).frame(width: 7, height: 7)
+                            .help("Connected")
+                            .accessibilityLabel("Connected")
+                    }
                 }
                 .contentShape(.rect)
             }

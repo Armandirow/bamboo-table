@@ -18,14 +18,20 @@ extension LiveSession {
     var isWriting: Bool { false }
 }
 
-extension TabSession: LiveSession {}
+/// A tab's own connection, as opposed to Claude's.
+@MainActor protocol TabConnection: LiveSession {
+    /// Told when the connection opens and when it goes, whatever the reason.
+    var onConnection: ((Bool) -> Void)? { get set }
+}
+
+extension TabSession: TabConnection {}
 
 /// What the column beside a Redis tab lists.
 public enum RedisSide: Sendable { case queues, keys }
 
 /// One tab's Redis connection and what it is looking at. Nothing here changes the server.
 @MainActor @Observable
-public final class RedisTabSession: LiveSession {
+public final class RedisTabSession: TabConnection {
     public enum State: Equatable {
         case connecting, ready
         case failed(String)
@@ -68,7 +74,10 @@ public final class RedisTabSession: LiveSession {
     var pendingCount: Int { 0 }
 
     @ObservationIgnored private let connector: RedisConnector
-    @ObservationIgnored private var service: (any RedisService)?
+    @ObservationIgnored private var service: (any RedisService)? {
+        didSet { onConnection?(service != nil) }
+    }
+    @ObservationIgnored var onConnection: ((Bool) -> Void)?
     @ObservationIgnored private var started = false
     @ObservationIgnored let idle = IdleClock()
     @ObservationIgnored private let sleeper = Sleeper<any RedisService>()

@@ -92,7 +92,10 @@ public final class TabSession {
     @ObservationIgnored public var onRun: ((String) -> Void)?
     @ObservationIgnored let levels: () -> ConfirmationLevels
     @ObservationIgnored private let connector: MariaConnector
-    @ObservationIgnored private(set) var service: (any MariaService)?
+    @ObservationIgnored private(set) var service: (any MariaService)? {
+        didSet { onConnection?(service != nil) }
+    }
+    @ObservationIgnored var onConnection: ((Bool) -> Void)?
     /// Bumped whenever what is shown changes, so late answers are thrown away.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var started = false

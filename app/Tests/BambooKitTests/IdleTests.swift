@@ -60,6 +60,60 @@ private let quiet = ConfirmationLevels(reads: .none, changes: .none)
     #expect(fake.log.withLock { $0.runs.map(\.0) } == ["USE `shop`", "INSERT INTO people VALUES (3)"])
 }
 
+@Test @MainActor func everyEngineTellsWhetherItsTabIsConnected() async throws {
+    let bench = Bench()
+    let model = bench.model
+    let (maria, redis, elastic, clickhouse) = (bench.tab(.mariadb), bench.tab(.redis), bench.tab(.elasticsearch), bench.tab(.clickhouse))
+    let all: Set = [maria, redis, elastic, clickhouse]
+    let session = try #require(model.session(for: maria))
+    #expect(model.connectedTabs.isEmpty)
+    await session.connect()
+    await model.redisSession(for: redis)?.connect()
+    await model.elasticSession(for: elastic)?.connect()
+    await model.clickHouseSession(for: clickhouse)?.connect()
+    #expect(model.connectedTabs == all)
+    await bench.pass(minutes: 16)
+    #expect(model.connectedTabs.isEmpty)
+    await session.run(sql: "SELECT 1", selection: start)
+    #expect(model.connectedTabs == [maria])
+    model.mutate { $0.closeTab(maria) }
+    #expect(model.connectedTabs.isEmpty)
+    await model.sessionsClosed()
+}
+
+@Test @MainActor func aLostConnectionIsNotShownAsConnected() async throws {
+    let fake = FakeMaria()
+    let bench = Bench(maria: fake)
+    let tab = bench.tab(.mariadb)
+    let session = try #require(bench.model.session(for: tab))
+    await session.connect()
+    await session.fail(CoreError.ConnectionLost(message: "gone"))
+    #expect(bench.model.connectedTabs.isEmpty)
+    await session.reconnect()
+    #expect(bench.model.connectedTabs == [tab])
+}
+
+@Test @MainActor func aReplacedSessionNoLongerSpeaksForItsTab() async throws {
+    let bench = Bench()
+    let tab = bench.tab(.mariadb)
+    let old = try #require(bench.model.session(for: tab))
+    await old.connect()
+    var connection = bench.model.workspace.connections[0]
+    connection.host = "elsewhere"
+    bench.model.save(connection, password: "pw")
+    #expect(bench.model.connectedTabs.isEmpty)
+    let new = try #require(bench.model.session(for: tab))
+    #expect(new !== old)
+    await new.connect()
+    await old.close()
+    await bench.model.sessionsClosed()
+    #expect(bench.model.connectedTabs == [tab])
+}
+
+@Test func connectionsCloseAfterFiveMinutesByDefault() {
+    #expect(AppModel.defaultIdleMinutes == 5)
+}
+
 @Test @MainActor func aRunningQueryKeepsTheConnection() async throws {
     let (fake, gate) = (FakeMaria(), Turnstile())
     let bench = Bench(maria: fake)

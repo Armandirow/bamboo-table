@@ -7,7 +7,7 @@ public enum ClickHouseView: Sendable { case data, columns, query }
 
 /// One tab's ClickHouse server and what it is looking at. Nothing here changes the server.
 @MainActor @Observable
-public final class ClickHouseTabSession: LiveSession {
+public final class ClickHouseTabSession: TabConnection {
     public enum State: Equatable {
         case connecting, ready
         case failed(String)
@@ -52,7 +52,10 @@ public final class ClickHouseTabSession: LiveSession {
 
     @ObservationIgnored private let connector: ClickHouseConnector
     @ObservationIgnored private let levels: () -> ConfirmationLevels
-    @ObservationIgnored private var service: (any ClickHouseService)?
+    @ObservationIgnored private var service: (any ClickHouseService)? {
+        didSet { onConnection?(service != nil) }
+    }
+    @ObservationIgnored var onConnection: ((Bool) -> Void)?
     @ObservationIgnored private var started = false
     @ObservationIgnored let idle = IdleClock()
     @ObservationIgnored private let sleeper = Sleeper<any ClickHouseService>()

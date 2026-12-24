@@ -31,8 +31,10 @@ public final class AppModel {
         UserDefaults.standard.object(forKey: AppModel.idleMinutesKey) as? Int ?? AppModel.defaultIdleMinutes
     }
     public nonisolated static let idleMinutesKey = "idleMinutes"
-    public nonisolated static let defaultIdleMinutes = 15
+    public nonisolated static let defaultIdleMinutes = 5
     @ObservationIgnored private var isShuttingDown = false
+    /// The tabs whose connection is open right now.
+    public internal(set) var connectedTabs: Set<UUID> = []
     /// Bumped when a session is dropped for a reason the workspace does not show.
     private var sessionGeneration = 0
 
@@ -172,8 +174,23 @@ public final class AppModel {
             self?.mutate { $0.setView(database: database, table: table, mode: mode, tab: tabID) }
         }
         session.onRun = recorder(connection.id)
-        sessions[tabID] = (connection, session)
+        keep(session, of: connection, for: tabID)
         return session
+    }
+
+    private func keep(_ session: any TabConnection, of connection: Connection, for tabID: UUID) {
+        sessions[tabID] = (connection, session)
+        session.onConnection = { [weak self, weak session] isOpen in
+            // One that was replaced has nothing to say about the tab any more.
+            guard let self, let session, sessions[tabID]?.session === session else { return }
+            if isOpen { connectedTabs.insert(tabID) } else { connectedTabs.remove(tabID) }
+        }
+    }
+
+    private func dropSession(of tab: UUID, _ session: any LiveSession) {
+        sessions[tab] = nil
+        connectedTabs.remove(tab)
+        close(session)
     }
 
     /// What a group asks before running, as it is set at the time.
@@ -191,7 +208,7 @@ public final class AppModel {
 
         let session = RedisTabSession(config: redisConfig(connection, password: storedPassword(connection.id)),
                                       prefix: connection.queuePrefix ?? "bull", connector: redis)
-        sessions[tabID] = (connection, session)
+        keep(session, of: connection, for: tabID)
         return session
     }
 
@@ -205,7 +222,7 @@ public final class AppModel {
 
         let session = ElasticTabSession(config: elasticConfig(connection, password: storedPassword(connection.id)),
                                         connector: elastic)
-        sessions[tabID] = (connection, session)
+        keep(session, of: connection, for: tabID)
         return session
     }
 
@@ -220,7 +237,7 @@ public final class AppModel {
         let session = ClickHouseTabSession(config: clickHouseConfig(connection, password: storedPassword(connection.id)),
                                            connector: clickhouse, levels: levels(connection.groupID))
         session.onRun = recorder(connection.id)
-        sessions[tabID] = (connection, session)
+        keep(session, of: connection, for: tabID)
         return session
     }
 
@@ -332,8 +349,7 @@ public final class AppModel {
         }
         let open = Set(workspace.tabs.map(\.id))
         for (tab, entry) in sessions where !open.contains(tab) {
-            sessions[tab] = nil
-            close(entry.session)
+            dropSession(of: tab, entry.session)
         }
         for (tab, entry) in chats where !open.contains(tab) {
             chats[tab] = nil
@@ -343,8 +359,7 @@ public final class AppModel {
 
     private func drop(where stale: ((connection: Connection, session: any LiveSession)) -> Bool) {
         for (tab, entry) in sessions where stale(entry) {
-            sessions[tab] = nil
-            close(entry.session)
+            dropSession(of: tab, entry.session)
         }
         for (tab, entry) in chats where stale((entry.connection, entry.chat)) {
             chats[tab] = nil

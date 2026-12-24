@@ -7,7 +7,7 @@ public enum ElasticView: Sendable { case documents, mapping, request }
 
 /// One tab's Elasticsearch server and what it is looking at. Nothing here changes the server.
 @MainActor @Observable
-public final class ElasticTabSession: LiveSession {
+public final class ElasticTabSession: TabConnection {
     public enum State: Equatable {
         case connecting, ready
         case failed(String)
@@ -40,7 +40,10 @@ public final class ElasticTabSession: LiveSession {
     var pendingCount: Int { 0 }
 
     @ObservationIgnored private let connector: ElasticConnector
-    @ObservationIgnored private var service: (any ElasticService)?
+    @ObservationIgnored private var service: (any ElasticService)? {
+        didSet { onConnection?(service != nil) }
+    }
+    @ObservationIgnored var onConnection: ((Bool) -> Void)?
     @ObservationIgnored private var started = false
     @ObservationIgnored let idle = IdleClock()
     @ObservationIgnored private let sleeper = Sleeper<any ElasticService>()
