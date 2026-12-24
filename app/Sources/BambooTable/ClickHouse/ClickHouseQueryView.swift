@@ -13,6 +13,8 @@ struct ClickHouseQueryView: View {
     @State private var bookmarking: String?
     @State private var name = ""
     @State private var copyNote: String?
+    @State private var row: [Cell]?
+    @Environment(\.rowContext) private var context
 
     private var text: Binding<String> {
         Binding { model.workspace.tabs.first { $0.id == tabID }?.text ?? "" }
@@ -80,7 +82,10 @@ struct ClickHouseQueryView: View {
                 if session.showsChart {
                     ResultChart(result: result)
                 } else {
-                    DataGrid(result: result.grid, theme: theme, notify: { copyNote = $0 })
+                    RowSplit(fields: row.map { rowFields(columns: result.columns, cells: $0, hints: context.hints) } ?? []) {
+                        DataGrid(result: result.grid, theme: theme, notify: { copyNote = $0 }, onRow: { row = $0 },
+                                 names: result.columns.map { context.hints.names(column: $0.name, table: nil) })
+                    }
                 }
             }
         } else if session.wasStopped {

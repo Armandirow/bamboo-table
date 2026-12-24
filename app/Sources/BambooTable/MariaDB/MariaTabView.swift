@@ -26,6 +26,13 @@ struct MariaTabView: View {
     private var detail: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
+                if session.canGoBack {
+                    Button { Task { await session.goBack() } } label: { Image(systemName: "chevron.left") }
+                        .buttonStyle(.bambooIcon)
+                        .keyboardShortcut("[")
+                        .help("Back to where the link was (⌘[)")
+                        .accessibilityLabel("Back")
+                }
                 BambooSegmented(label: "View", selection: $session.mode,
                                 segments: [("Structure", .structure), ("Content", .content), ("Query", .query)])
                 if let table = session.table {

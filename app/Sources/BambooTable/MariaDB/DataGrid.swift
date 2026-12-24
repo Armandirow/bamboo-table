@@ -27,6 +27,10 @@ struct DataGrid: NSViewRepresentable {
     var onSelect: (@MainActor (Int?) -> Void)?
     /// The row to highlight, for a grid that reports its selection.
     var selected: Int?
+    /// Told the row when just one that is on the server is selected, else nil. Follows it when rows move.
+    var onRow: (@MainActor ([Cell]?) -> Void)?
+    /// What the codes in a column stand for, by column.
+    var names: [[String: String]] = []
 
     var rows: [EditRow] {
         let existing = result.rows.map(EditRow.existing)
@@ -122,6 +126,8 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private var session: Session?
     private var needsReload = false
     private var selecting = false
+    /// Nil until something was told: a new grid takes back what an earlier one said.
+    private var told: [Cell]??
     private static let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
 
     init(_ grid: DataGrid) {
@@ -131,6 +137,7 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     func update(to new: DataGrid) {
         redraw(to: new)
+        tellRow()
         guard let table, new.onSelect != nil, table.selectedRow != new.selected ?? -1 else { return }
         selecting = true
         defer { selecting = false }
@@ -163,7 +170,7 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             table.reloadData()
             table.scrollRowToVisible(0)
         } else if old.result.rows != new.result.rows || old.editing?.buffer != new.editing?.buffer
-                    || old.theme != new.theme {
+                    || old.theme != new.theme || old.names != new.names {
             // Reloading would throw away what is being typed.
             if session == nil { reload() } else { needsReload = true }
         }
@@ -204,6 +211,22 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         table?.reloadData()
         let again = IndexSet(rows.indices.filter { selected.contains(identity(rows[$0])) })
         table?.selectRowIndexes(again, byExtendingSelection: false)
+        tellRow()
+    }
+
+    private func tellRow() {
+        guard grid.onRow != nil, let table else { return }
+        var row: [Cell]?
+        if table.selectedRowIndexes.count == 1, rows.indices.contains(table.selectedRow),
+           case .existing(let cells) = rows[table.selectedRow] { row = cells }
+        guard told != .some(row) else { return }
+        told = .some(row)
+        // Not while a view is being updated.
+        DispatchQueue.main.async { [weak self] in self?.grid.onRow?(row) }
+    }
+
+    private func codeName(_ cell: String, in column: Int) -> String? {
+        grid.names.indices.contains(column) ? grid.names[column][cell] : nil
     }
 
     /// The row's key cells, or the whole row when it has no key.
@@ -214,7 +237,12 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     /// Wide enough for the header and the first rows, within limits.
     private func width(of column: Int, named name: String) -> CGFloat {
-        let longest = grid.result.rows.prefix(50).map { CellDisplay($0[column]).text.count }.max() ?? 0
+        var longest = 0
+        for row in grid.result.rows.prefix(50) {
+            let text = CellDisplay(row[column]).text
+            let extra = codeName(text, in: column).map { $0.count + 2 } ?? 0
+            longest = max(longest, text.count + extra)
+        }
         return min(max(CGFloat(max(longest, name.count)) * 7.4 + 28, 60), 340)
     }
 
@@ -249,7 +277,12 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             .foregroundColor: NSColor(display.isPlaceholder ? grid.theme.dim : grid.theme.text),
         ]
         if deleted { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-        field.attributedStringValue = NSAttributedString(string: display.text, attributes: attributes)
+        let shown = NSMutableAttributedString(string: display.text, attributes: attributes)
+        if !display.isPlaceholder, let name = codeName(display.text, in: column) {
+            attributes[.foregroundColor] = NSColor(grid.theme.dim)
+            shown.append(NSAttributedString(string: "  \(name)", attributes: attributes))
+        }
+        field.attributedStringValue = shown
         view.wantsLayer = true
         let tint: NSColor? = deleted ? .systemRed : changed ? .systemOrange
             : { if case .draft = gridRow { .systemGreen } else { nil } }()
@@ -290,6 +323,7 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
+        tellRow()
         guard let table, !selecting else { return }
         grid.onSelect?(table.selectedRow >= 0 ? table.selectedRow : nil)
     }

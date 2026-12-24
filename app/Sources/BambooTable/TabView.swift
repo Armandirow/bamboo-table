@@ -4,8 +4,16 @@ import SwiftUI
 struct TabContentView: View {
     let tab: WorkspaceTab
     @Environment(AppModel.self) private var model
+    @Environment(UIState.self) private var ui
 
     var body: some View {
+        content.environment(\.rowContext, RowContext(
+            hints: model.workspace.connection(tab.connectionID)?.hints ?? DataHints(),
+            openRows: { model.openRows(connection: $0, table: $1.table, column: $1.key, value: $2) },
+            trace: { ui.trace($0, in: model) }))
+    }
+
+    @ViewBuilder private var content: some View {
         if let session = model.session(for: tab.id) {
             MariaTabView(session: session, tabID: tab.id)
                 .id(ObjectIdentifier(session))

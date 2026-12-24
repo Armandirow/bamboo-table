@@ -53,6 +53,7 @@ struct MainView: View {
             switch route {
             case .groupSettings(let group): GroupSettingsSheet(group: group)
             case .connection(let draft, let isNew): ConnectionSheet(draft: draft, isNew: isNew)
+            case .trace(let session, let group, let text): TraceSheet(session: session, group: group, text: text).themedSheet(group)
             }
         }
         .confirmationDialog(deleteTitle, isPresented: Binding(get: { ui.pendingDelete != nil },

@@ -25,6 +25,7 @@ public final class AppModel {
     @ObservationIgnored private var chats: [UUID: (connection: Connection, chat: ClaudeChat)] = [:]
     /// Live connections by tab, each with the settings it was opened from.
     @ObservationIgnored private var sessions: [UUID: (connection: Connection, session: any LiveSession)] = [:]
+    @ObservationIgnored private(set) var trace: TraceSession?
     @ObservationIgnored private var closing: [Task<Void, Never>] = []
     /// Minutes without a request after which a connection is closed; 0 is never.
     @ObservationIgnored public var idleMinutes: () -> Int = {
@@ -326,7 +327,56 @@ public final class AppModel {
         closing = []
     }
 
-    private var liveSessions: [any LiveSession] { sessions.values.map(\.session) + chats.values.map(\.chat) }
+    private var liveSessions: [any LiveSession] {
+        sessions.values.map(\.session) + chats.values.map(\.chat) + (trace.map { [$0] } ?? [])
+    }
+
+    // MARK: Links and traces
+
+    /// Opens a tab on the rows of a table that hold a value.
+    public func openRows(connection id: UUID, table: String, column: String, value: String) {
+        guard let connection = workspace.connection(id), connection.engine == .mariadb else {
+            notice = "The connection this link leads to is gone. Choose another one in the connection's settings."
+            return
+        }
+        var opened: UUID?
+        mutate {
+            opened = $0.openTab(id)
+            if let opened { $0.setView(database: connection.database, table: table, mode: .content, tab: opened) }
+        }
+        // Read when the tab connects.
+        if let opened { session(for: opened)?.filter = rowFilter(column: column, value: value) }
+    }
+
+    /// Looks for an id in the connections of a group, over connections of its own.
+    public func startTrace(group: UUID) -> TraceSession {
+        endTrace()
+        let sources = workspace.connections.filter { $0.groupID == group }.compactMap { connection -> TraceSource? in
+            switch connection.engine {
+            case .mariadb:
+                let connect = mariaConnector(connection)
+                return TraceSource(connection, .mariadb { try await connect(mariaConfig(connection, password: nil)) })
+            case .clickhouse:
+                let connect = clickHouseConnector(connection)
+                return TraceSource(connection, .clickhouse { try await connect(clickHouseConfig(connection, password: nil)) })
+            case .redis:
+                return TraceSource(connection, .redis { [redis, secrets] in
+                    try await redis(redisConfig(connection, password: secrets.fetch(connection.id)))
+                })
+            case .elasticsearch:
+                return nil
+            }
+        }
+        let started = TraceSession(sources: sources)
+        trace = started
+        return started
+    }
+
+    public func endTrace() {
+        guard let ended = trace else { return }
+        trace = nil
+        close(ended)
+    }
 
     /// A change is on its way to a server, which quitting would interrupt.
     public var isWriting: Bool { liveSessions.contains { $0.isWriting } }
@@ -344,6 +394,7 @@ public final class AppModel {
     public func shutDown(limit: Duration = .seconds(3)) async {
         isShuttingDown = true
         flush()
+        endTrace()
         drop { _ in true }
         let (ended, end) = AsyncStream.makeStream(of: Void.self)
         // Not a task group, which would wait for a server that does not answer.
@@ -360,7 +411,7 @@ public final class AppModel {
 
     private func dropStaleSessions() {
         drop { entry in
-            workspace.connection(entry.connection.id) != entry.connection
+            workspace.connection(entry.connection.id)?.connectsLike(entry.connection) != true
         }
         let open = Set(workspace.tabs.map(\.id))
         for (tab, entry) in sessions where !open.contains(tab) {

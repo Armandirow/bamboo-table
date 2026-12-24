@@ -15,14 +15,24 @@ struct EditableGrid: View {
     @Binding var applies: Bool
     @State private var reviewing = false
     @Environment(\.theme) private var theme
+    @Environment(\.rowContext) private var context
+    @State private var row: [Cell]?
     /// Rows about to be deleted at once, and how many times that was confirmed.
     @State private var deleting: (rows: [EditRow], confirmed: Int)?
 
     var body: some View {
         let shape = TableShape(result)
         VStack(spacing: 6) {
-            DataGrid(result: result, editing: shape.map(editing), sort: sort, onSort: onSort, page: page, theme: theme,
-                     notify: { session.errorMessage = $0 })
+            RowSplit(fields: fields(shape), backlinks: backlinks(shape), follow: { field, link in
+                guard let value = field.text else { return }
+                follow(field.database, link.table, link.key, value)
+            }, openBacklink: { follow(shape?.database, $0.table, $0.column, $1) }) {
+                DataGrid(result: result, editing: shape.map(editing), sort: sort, onSort: onSort, page: page, theme: theme,
+                         notify: { session.errorMessage = $0 }, onRow: { row = $0 },
+                         names: result.columns.map {
+                             context.hints.names(column: $0.source?.column ?? $0.name, table: $0.source?.table)
+                         })
+            }
             if let failure = session.applyFailure {
                 HStack {
                     ErrorStrip(text: failure.message) { session.applyFailure = nil }
@@ -62,6 +72,23 @@ struct EditableGrid: View {
                     .id(deleting.confirmed)
             }
         }
+    }
+
+    private func fields(_ shape: TableShape?) -> [RowField] {
+        guard let row else { return [] }
+        return rowFields(columns: result.columns, cells: row, hints: context.hints) { column in
+            shape.flatMap { session.buffer(for: $0).pending(row: .existing(row), column: column, in: $0) }
+        }
+    }
+
+    /// Only for the database whose columns are known.
+    private func backlinks(_ shape: TableShape?) -> [Backlink] {
+        guard row != nil, let shape, shape.database == session.database else { return [] }
+        return session.backlinks(to: shape.table, hints: context.hints)
+    }
+
+    private func follow(_ database: String?, _ table: String, _ column: String, _ value: String) {
+        Task { await session.follow(database: database, table: table, column: column, value: value) }
     }
 
     private func deleteSQL(_ rows: [EditRow], _ shape: TableShape) -> String {

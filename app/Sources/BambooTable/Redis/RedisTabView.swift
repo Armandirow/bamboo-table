@@ -4,6 +4,7 @@ import SwiftUI
 struct RedisTabView: View {
     @Bindable var session: RedisTabSession
     @Environment(\.theme) private var theme
+    @State private var failedQueue: String?
 
     var body: some View {
         switch session.state {
@@ -37,9 +38,10 @@ struct RedisTabView: View {
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
             BambooSegmented(label: "List", selection: $session.side,
-                            segments: [("Queues", .queues), ("Keys", .keys)], fills: true)
+                            segments: [("Queues", .queues), ("Failed", .failed), ("Keys", .keys)], fills: true)
             switch session.side {
             case .queues: QueueList(session: session)
+            case .failed: FailedQueueList(session: session, chosen: $failedQueue)
             case .keys: KeyList(session: session)
             }
         }
@@ -58,6 +60,7 @@ struct RedisTabView: View {
             Group {
                 switch session.side {
                 case .queues: QueueDetail(session: session)
+                case .failed: FailuresView(session: session, chosen: failedQueue)
                 case .keys: KeyDetailView(session: session)
                 }
             }

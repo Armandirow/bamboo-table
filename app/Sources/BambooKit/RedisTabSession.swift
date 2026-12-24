@@ -36,7 +36,7 @@ public enum TabLink: Sendable {
 extension TabSession: TabConnection {}
 
 /// What the column beside a Redis tab lists.
-public enum RedisSide: Sendable { case queues, keys }
+public enum RedisSide: Sendable { case queues, failed, keys }
 
 /// One tab's Redis connection and what it is looking at. Nothing here changes the server.
 @MainActor @Observable
@@ -73,6 +73,12 @@ public final class RedisTabSession: TabConnection {
     public private(set) var jobGone = false
     public var autoRefresh = false
 
+    /// Failed jobs grouped by reason, for the queues that have some.
+    public private(set) var failures: [QueueFailures] = []
+    public private(set) var isLoadingFailures = false
+    /// How many of a queue's newest failed jobs are read to group them.
+    static let failuresRead = 200
+
     public var keyFilter = ""
     public private(set) var keys: [Data] = []
     public private(set) var keysPaused = false
@@ -97,6 +103,7 @@ public final class RedisTabSession: TabConnection {
     @ObservationIgnored private var queuesAsked = 0
     @ObservationIgnored private var jobsAsked = 0
     @ObservationIgnored private var jobAsked = 0
+    @ObservationIgnored private var failuresAsked = 0
     @ObservationIgnored private var keysAsked = 0
     @ObservationIgnored private var keyAsked = 0
 
@@ -151,6 +158,8 @@ public final class RedisTabSession: TabConnection {
         jobAsked += 1
         keysAsked += 1
         keyAsked += 1
+        failuresAsked += 1
+        (failures, isLoadingFailures) = ([], false)
         isLoadingQueues = false
         (queues, counts, queue, jobs, page, jobID, job, jobGone) = ([], [:], nil, [], 0, nil, nil, false)
         (keys, keysPaused, isScanning, hasScannedKeys) = ([], false, false, false)
@@ -311,6 +320,46 @@ public final class RedisTabSession: TabConnection {
         jobGone = job == nil
     }
 
+    // MARK: Failures
+
+    /// Reads the newest failed jobs of every queue.
+    public func loadFailures() async {
+        failuresAsked += 1
+        let asked = failuresAsked
+        isLoadingFailures = true
+        defer { if asked == failuresAsked { isLoadingFailures = false } }
+        var found: [QueueFailures] = []
+        for name in queues {
+            await loadCounts(name)
+            guard asked == failuresAsked else { return }
+            let total = counts[name]?[.failed] ?? 0
+            var jobs: [JobSummary] = []
+            while jobs.count < min(total, Self.failuresRead) {
+                let offset = jobs.count
+                guard let page = await attempt({
+                    try await $0.jobs(prefix: prefix, queue: name, state: .failed, offset: offset)
+                }), asked == failuresAsked else { return }
+                // A job that fails meanwhile pushes the others down a page.
+                jobs += page.filter { job in !jobs.contains { $0.id == job.id } }
+                if page.count < Self.jobsPerPage || jobs.count == offset { break }
+            }
+            guard !jobs.isEmpty else { continue }
+            found.append(QueueFailures(queue: name, total: max(total, jobs.count), read: jobs.count,
+                                       groups: failureGroups(queue: name, jobs: jobs)))
+        }
+        failures = found.sorted { $0.total > $1.total }
+    }
+
+    /// Shows a group's queue, on its newest failed job.
+    public func open(_ failure: FailureGroup) async {
+        side = .queues
+        await select(queue: failure.queue)
+        guard queue == failure.queue else { return }
+        if jobState != .failed { await select(state: .failed) }
+        guard queue == failure.queue, jobState == .failed else { return }
+        await select(job: failure.newestJob)
+    }
+
     // MARK: Keys
 
     /// Lists the keys matching the filter, from the start.
@@ -385,6 +434,8 @@ public final class RedisTabSession: TabConnection {
                 await loadJob()
             }
             await loadQueues()
+        case .failed:
+            await loadFailures()
         case .keys:
             if let selectedKey { await loadKey(selectedKey) }
             await scanKeys()

@@ -7,6 +7,8 @@ struct ClickHouseTabView: View {
     let tabID: UUID
     @Environment(\.theme) private var theme
     @State private var copyNote: String?
+    @State private var row: [Cell]?
+    @Environment(\.rowContext) private var context
 
     var body: some View {
         switch session.state {
@@ -84,10 +86,14 @@ struct ClickHouseTabView: View {
     private var data: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let preview = session.preview {
-                DataGrid(result: preview.grid,
-                         sort: session.sortColumn.map { Sort(column: $0, descending: session.sortDescending) },
-                         onSort: { column in Task { await session.sort(by: column) } },
-                         page: session.page, theme: theme, notify: { copyNote = $0 })
+                RowSplit(fields: row.map { rowFields(columns: preview.columns, cells: $0, table: session.table,
+                                                     hints: context.hints) } ?? []) {
+                    DataGrid(result: preview.grid,
+                             sort: session.sortColumn.map { Sort(column: $0, descending: session.sortDescending) },
+                             onSort: { column in Task { await session.sort(by: column) } },
+                             page: session.page, theme: theme, notify: { copyNote = $0 }, onRow: { row = $0 },
+                             names: preview.columns.map { context.hints.names(column: $0.name, table: session.table) })
+                }
                     .overlay { if session.isLoading { LoadingBadge(cancel: session.cancelPreview) } }
             } else if session.isLoading {
                 LoadingBadge(cancel: session.cancelPreview).frame(maxWidth: .infinity, maxHeight: .infinity)

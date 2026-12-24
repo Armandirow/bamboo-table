@@ -6,6 +6,7 @@ import SwiftUI
 struct TabCommands: Commands {
     let model: AppModel
     let ui: UIState
+    @AppStorage(showsRowKey) private var showsRow = true
 
     var body: some Commands {
         CommandMenu("Tab") {
@@ -14,6 +15,12 @@ struct TabCommands: Commands {
                 .disabled(ui.sheet != nil)
             Button("Claude") { ui.showsClaude.toggle() }
                 .keyboardShortcut("j")
+                .disabled(ui.sheet != nil)
+            Button("Trace an id…") { ui.trace("", in: model) }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .disabled(ui.sheet != nil || model.workspace.activeTab == nil)
+            Toggle("Row details", isOn: $showsRow)
+                .keyboardShortcut("i", modifiers: [.command, .shift])
                 .disabled(ui.sheet != nil)
             Button("New tab") {
                 guard let id = model.workspace.activeTab?.connectionID else { return }

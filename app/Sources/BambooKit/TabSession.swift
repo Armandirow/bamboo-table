@@ -13,6 +13,14 @@ public struct TableID: Hashable, Sendable {
 }
 
 /// What the column beside the views lists.
+/// A table that holds a column linking to another one.
+public struct Backlink: Hashable, Sendable {
+    public let table: String
+    public let column: String
+    /// The column of the table linked to.
+    public let key: String
+}
+
 public enum SidebarList: Sendable { case tables, saved }
 
 /// One tab's connection and what it is looking at.
@@ -63,6 +71,7 @@ public final class TabSession {
     public var insertion: String?
     public var filter = ""
     public private(set) var sort: Sort?
+    private var trail: [Place] = []
     public private(set) var queryResult: QueryResult?
     public private(set) var running: RunningQuery?
     public var isRunning: Bool { running != nil }
@@ -142,9 +151,12 @@ public final class TabSession {
             databases = try await service.databases()
             let wanted = [database, config.database].compactMap(\.self).first { databases.contains($0) }
             database = wanted ?? databases.first { !Self.systemDatabases.contains($0) } ?? databases.first
+            let wantedTable = table
             try await loadTables()
             state = .ready
+            let missing = wantedTable != nil && table == nil ? wantedTable : nil
             if let table { await select(table: table) }
+            if let missing, let database { errorMessage = "There is no table \(missing) in \(database)." }
             // Last, so that nothing on screen waits for it.
             loadNames()
         } catch {
@@ -245,6 +257,12 @@ public final class TabSession {
 
     public func select(database: String) async {
         guard database != self.database else { return }
+        trail = []
+        await change(database: database)
+    }
+
+    private func change(database: String) async {
+        guard database != self.database else { return }
         self.database = database
         table = nil
         clearTable()
@@ -260,6 +278,11 @@ public final class TabSession {
             sort = nil
             filter = ""
         }
+        trail = []
+        await open(table: table, page: 0)
+    }
+
+    private func open(table: String, page: Int) async {
         self.table = table
         clearTable()
         viewChanged()
@@ -270,7 +293,56 @@ public final class TabSession {
             guard current == generation else { return }
             self.structure = structure
         }
-        if current == generation { await reloadContent() }
+        if current == generation { await loadPage(page) }
+    }
+
+    // MARK: Links
+
+    /// What was on screen before following a link.
+    private struct Place {
+        let database: String?
+        let table: String?
+        let filter: String
+        let sort: Sort?
+        let page: Int
+        let mode: ViewMode
+    }
+
+    public var canGoBack: Bool { !trail.isEmpty }
+
+    /// Shows the rows of a table that hold a value, keeping the way back.
+    public func follow(database: String?, table: String, column: String, value: String) async {
+        let place = Place(database: self.database, table: self.table, filter: filter, sort: sort, page: page, mode: mode)
+        let wanted = database ?? self.database
+        await show(Place(database: wanted, table: table, filter: rowFilter(column: column, value: value), sort: nil,
+                         page: 0, mode: .content))
+        // Another choice was made meanwhile, or the connection was lost.
+        guard self.table == table, self.database == wanted, state == .ready else { return }
+        trail.append(place)
+    }
+
+    public func goBack() async {
+        guard let place = trail.popLast() else { return }
+        await show(place)
+    }
+
+    private func show(_ place: Place) async {
+        if let database = place.database { await change(database: database) }
+        // A new or renamed table may be missing from the list, so the server is the one to say.
+        (sort, filter, mode) = (place.sort, place.filter, place.mode)
+        if let table = place.table { await open(table: table, page: place.page) }
+    }
+
+    /// Every table of this database with a column that links to `table`.
+    public func backlinks(to table: String, hints: DataHints) -> [Backlink] {
+        columnNames.keys.sorted().flatMap { other in
+            (columnNames[other] ?? []).compactMap { column in
+                guard let link = hints.link(column: column, table: other), link.connectionID == nil,
+                      link.table.lowercased() == table.lowercased(),
+                      !(other == table && column.lowercased() == link.key.lowercased()) else { return nil }
+                return Backlink(table: other, column: column, key: link.key)
+            }
+        }
     }
 
     private func clearTable() {

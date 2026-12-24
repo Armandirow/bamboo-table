@@ -174,23 +174,30 @@ struct JobDetailView: View {
                     Spacer()
                     Button("Copy as JSON") { copyToClipboard(copyJSON(job)) }.buttonStyle(.bambooPlain)
                 }
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        timings(job)
-                        section("Error", job.failure.text)
-                        section("Data", job.data.text)
-                        section("Stack trace", stack(job.stacktrace.text))
-                        section("Return value", job.returnValue.text)
-                        section("Progress", job.progress.text)
-                        section("Options", job.options.text)
-                    }
-                }
+                ScrollView { JobSections(job: job) }
             }
         } else if session.jobGone {
             Text("This job is no longer there; finished jobs can be removed by the queue.")
                 .foregroundStyle(.secondary).padding()
         } else {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding()
+        }
+    }
+}
+
+/// Everything a job holds.
+struct JobSections: View {
+    let job: JobDetail
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            timings(job)
+            section("Error", job.failure.text)
+            section("Data", job.data.text)
+            section("Stack trace", stack(job.stacktrace.text))
+            section("Return value", job.returnValue.text)
+            section("Progress", job.progress.text)
+            section("Options", job.options.text)
         }
     }
 

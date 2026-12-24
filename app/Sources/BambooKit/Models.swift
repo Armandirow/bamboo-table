@@ -89,10 +89,12 @@ public struct Connection: Identifiable, Codable, Equatable, Sendable {
     public var tunnel: SSHTunnel?
     /// Redis only: what Bull's keys start with, when not `bull`. Optional so that older files load.
     public var queuePrefix: String?
+    /// Links, names of codes and traced columns. Optional so that older files load.
+    public var hints: DataHints?
 
     public init(id: UUID = UUID(), groupID: UUID, name: String, engine: Engine, host: String, port: Int,
                 user: String? = nil, database: String? = nil, usesTLS: Bool = false, tunnel: SSHTunnel? = nil,
-                queuePrefix: String? = nil) {
+                queuePrefix: String? = nil, hints: DataHints? = nil) {
         self.id = id
         self.groupID = groupID
         self.name = name
@@ -104,6 +106,14 @@ public struct Connection: Identifiable, Codable, Equatable, Sendable {
         self.usesTLS = usesTLS
         self.tunnel = tunnel
         self.queuePrefix = queuePrefix
+        self.hints = hints
+    }
+
+    /// Whether a connection opened with one still serves the other: hints only change what is shown.
+    public func connectsLike(_ other: Connection) -> Bool {
+        var (own, other) = (self, other)
+        (own.hints, other.hints) = (nil, nil)
+        return own == other
     }
 }
 

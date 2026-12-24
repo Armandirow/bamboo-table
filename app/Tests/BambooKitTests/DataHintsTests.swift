@@ -1,0 +1,197 @@
+import BambooCore
+import Foundation
+import Synchronization
+import Testing
+@testable import BambooKit
+
+private func text(_ value: String) -> Cell { .text(value: value, truncated: false) }
+
+private func column(_ name: String, table: String? = nil) -> ResultColumn {
+    ResultColumn(name: name, typeName: "long", source: table.map {
+        ColumnSource(database: "shop", table: $0, alias: $0, column: name)
+    })
+}
+
+@Test func theTablesOwnHintWinsOverTheOneForAll() {
+    let hints = DataHints(links: [ColumnLink(column: "blockId", table: "blocks"),
+                                  ColumnLink(column: "profile.blockId", table: "profileBlocks")],
+                          names: [ValueNames(column: "status", names: ["1": "on"])], traced: ["mail_id"])
+    #expect(hints.link(column: "blockId", table: "skills")?.table == "blocks")
+    #expect(hints.link(column: "blockID", table: "Profile")?.table == "profileBlocks")
+    #expect(hints.link(column: "id", table: "skills") == nil)
+    #expect(hints.names(column: "status", table: nil) == ["1": "on"])
+    #expect(hints.traces(column: "mail_id", table: "sent") && !hints.traces(column: "id", table: "sent"))
+}
+
+@Test func namesOfCodesReadAsTyped() {
+    #expect(parseValueNames("1 = draft, 2=sent,\n-1 = a = b") == ["1": "draft", "2": "sent", "-1": "a = b"])
+    #expect(valueNamesText(["10": "c", "2": "b", "1": "a"]) == "1 = a, 2 = b, 10 = c")
+    for wrong in ["", "1", "1 =", "= a", "1 = a, 1 = b"] { #expect(parseValueNames(wrong) == nil, "\(wrong)") }
+}
+
+@Test func prismaRelationsBecomeLinksOfTheirOwnTable() {
+    let links = prismaLinks("""
+        model Users {
+          id    Int @id
+          posts Posts[] @relation("writer")
+          @@map("Auth_users")
+        }
+        model Posts {
+          id       Int
+          writerId Int? @map("writer_id")
+          blockId  Int
+          // old Users @relation(fields: [oldId], references: [id])
+          writer Users? @relation(fields: [writerId], references: [id], name: "writer")
+          block  Blocks @relation("B", fields: [blockId], references: [id])
+          both   Blocks @relation(fields: [a, b], references: [a, b])
+        }
+        model Blocks {
+          id Int
+        }
+        """)
+    #expect(links == [ColumnLink(column: "Posts.writer_id", table: "Auth_users"),
+                      ColumnLink(column: "Posts.blockId", table: "Blocks")])
+}
+
+@Test func aRowSaysWhatItsValuesStandFor() throws {
+    let hints = DataHints(links: [ColumnLink(column: "userId", table: "users")],
+                          names: [ValueNames(column: "status", names: ["2": "sent"])], traced: ["mail_id"])
+    let names = ["userId", "status", "createdAt", "updated_at", "phone", "metadata", "mail_id", "empty"]
+    let cells = [text("7"), text("2"), text("1766570400"), text("1766570400000"), text("1766570400"),
+                 text(#"{"a":1}"#), text("x"), Cell.null]
+    let fields = rowFields(columns: names.map { column($0, table: "mails") }, cells: cells, hints: hints,
+                           timeZone: try #require(TimeZone(identifier: "UTC")))
+    #expect(fields[0].link?.table == "users" && fields[1].note == "sent")
+    #expect(fields[2].note?.contains("2025") == true && fields[2].note == fields[3].note)
+    #expect(fields[4].note == nil)
+    #expect(fields[5].json == "{\n  \"a\": 1\n}")
+    #expect(fields[6].isTraced && fields[7].text == nil && fields[7].link == nil)
+}
+
+@Test func unwrittenValuesAreShownAsSuch() {
+    let fields = rowFields(columns: [column("status"), column("b")], cells: [text("1"), text("2")],
+                           hints: DataHints(names: [ValueNames(column: "status", names: ["3": "gone"])]),
+                           pending: { $0 == 0 ? .some("3") : nil })
+    #expect(fields[0].text == "3" && fields[0].note == "gone" && fields[0].isPending && !fields[1].isPending)
+}
+
+@Test func filtersKeepValuesInTheirQuotes() {
+    #expect(rowFilter(column: "a`b", value: #"x' OR 1=1 -- \"#) == #"`a``b` = 'x'' OR 1=1 -- \\'"#)
+}
+
+@Test func theDataPageIsCheckedAndSaved() throws {
+    var draft = ConnectionDraft(groupID: UUID())
+    (draft.name, draft.host) = ("shop", "h")
+    draft.links = [LinkDraft(), LinkDraft(ColumnLink(column: "userId", table: "users"))]
+    draft.valueNames = [NamesDraft(ValueNames(column: "status", names: ["1": "on"]))]
+    draft.traced = "mail_id, other"
+    let saved = try #require(draft.connection())
+    let hints = try #require(saved.hints)
+    #expect(hints.links == [ColumnLink(column: "userId", table: "users")] && hints.traced == ["mail_id", "other"])
+    #expect(ConnectionDraft(saved).connection() == saved)
+
+    draft.links[1].target = "users"
+    #expect(draft.connection()?.hints?.links.first?.key == "id")
+    draft.links[1].target = ""
+    #expect(draft.connection() == nil)
+    draft.links[1].target = "users.id"
+    draft.links[0] = LinkDraft(ColumnLink(column: "USERID", table: "other"))
+    #expect(draft.errors.contains { $0.contains("two links") })
+    draft.links.removeFirst()
+    draft.valueNames[0].names = "on"
+    #expect(draft.connection() == nil)
+    draft.valueNames = []
+    draft.setEngine(.clickhouse)
+    #expect(draft.connection() == nil)
+    draft.links[0].connectionID = UUID()
+    #expect(draft.connection() != nil)
+    draft.setEngine(.redis)
+    #expect(draft.connection() != nil && draft.connection()?.hints == nil)
+}
+
+@Test func importingKeepsWhatIsAlreadyLinked() {
+    var draft = ConnectionDraft(groupID: UUID())
+    draft.links = [LinkDraft(ColumnLink(column: "userId", table: "users")), LinkDraft(ColumnLink(column: "blockId", table: "blocks"))]
+    let schema = """
+        model users {
+        }
+        model other {
+        }
+        model a {
+          u users @relation(fields: [userId], references: [id])
+          b other @relation(fields: [blockId], references: [id])
+        }
+        """
+    #expect(draft.importLinks(prisma: schema) == 1 && draft.links.last?.column == "a.blockId")
+    #expect(draft.importLinks(prisma: schema) == 0)
+}
+
+@Test func connectionsSavedBeforeHintsStillLoad() throws {
+    let old = Connection(groupID: UUID(), name: "c", engine: .mariadb, host: "h", port: 1)
+    let data = try JSONEncoder().encode(old)
+    #expect(!String(decoding: data, as: UTF8.self).contains("hints"))
+    #expect(try JSONDecoder().decode(Connection.self, from: data) == old)
+}
+
+@Test @MainActor func changingHintsKeepsTheTabConnected() async throws {
+    let fake = FakeMaria()
+    let url = FileManager.default.temporaryDirectory.appending(path: "hints-\(UUID().uuidString).json")
+    let model = AppModel(store: WorkspaceStore(url: url), secrets: InMemorySecretStore(), maria: fake.connector)
+    var group = UUID()
+    model.mutate { group = $0.addGroup(name: "g", colorHex: "#fff") }
+    var connection = Connection(groupID: group, name: "c", engine: .mariadb, host: "h", port: 1, database: "shop")
+    model.mutate { $0.saveConnection(connection); $0.openTab(connection.id) }
+    let tab = try #require(model.workspace.activeTabID)
+    let session = try #require(model.session(for: tab))
+    await session.connect()
+    connection.hints = DataHints(traced: ["a"])
+    model.save(connection, password: nil)
+    #expect(model.session(for: tab) === session)
+    connection.port = 2
+    model.save(connection, password: nil)
+    #expect(model.session(for: tab) !== session)
+
+    model.openRows(connection: connection.id, table: "people", column: "id", value: "2")
+    let openedTab = try #require(model.workspace.activeTabID)
+    let opened = try #require(model.session(for: openedTab))
+    await opened.connect()
+    #expect(opened.table == "people" && fake.log.withLock { $0.browses.last?.filter } == "`id` = '2'")
+    model.openRows(connection: connection.id, table: "gone", column: "id", value: "2")
+    let missingTab = try #require(model.workspace.activeTabID)
+    let missing = try #require(model.session(for: missingTab))
+    await missing.connect()
+    #expect(missing.table == nil && missing.errorMessage?.contains("gone") == true)
+    model.openRows(connection: UUID(), table: "people", column: "id", value: "2")
+    #expect(model.notice != nil)
+}
+
+@Test @MainActor func aLinkIsFollowedAndComeBackFrom() async {
+    let fake = FakeMaria()
+    let session = await connectedSession(fake)
+    await session.select(table: "people")
+    await session.sort(by: "name")
+    session.filter = "id > 0"
+    await session.reloadContent()
+    session.mode = .query
+    await session.follow(database: "shop", table: "orders", column: "personId", value: "1")
+    #expect(session.table == "orders" && session.filter == "`personId` = '1'" && session.mode == .content && session.canGoBack)
+    await session.goBack()
+    #expect(session.table == "people" && session.filter == "id > 0" && session.mode == .query && !session.canGoBack)
+    #expect(session.sort?.column == "name")
+    await session.follow(database: nil, table: "orders", column: "a", value: "1")
+    await session.select(table: "people")
+    #expect(!session.canGoBack && session.filter.isEmpty)
+}
+
+@Test @MainActor func tablesThatLinkHereAreListed() async {
+    let fake = FakeMaria()
+    fake.columnsHook.withLock { $0 = { _ in
+        [TableColumns(table: "people", columns: ["id", "bossId"]), TableColumns(table: "orders", columns: ["id", "personId"]),
+         TableColumns(table: "pets", columns: ["personId"])]
+    } }
+    let session = await connectedSession(fake)
+    await session.namesLoaded()
+    let hints = DataHints(links: [ColumnLink(column: "personId", table: "people"), ColumnLink(column: "bossId", table: "people"),
+                                  ColumnLink(column: "pets.personId", table: "owners")])
+    #expect(session.backlinks(to: "people", hints: hints).map { "\($0.table).\($0.column)" } == ["orders.personId", "people.bossId"])
+}

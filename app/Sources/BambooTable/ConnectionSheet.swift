@@ -15,6 +15,7 @@ struct ConnectionSheet: View {
     @State private var testResult: String?
 
     @State private var confirmingDiscard = false
+    @State private var showsData = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,7 +24,15 @@ struct ConnectionSheet: View {
                     Text(isNew ? "New connection" : "Edit connection")
                         .font(.title3.bold()).frame(maxWidth: .infinity, alignment: .leading)
                     engines
-                    fields
+                    if draft.takesHints {
+                        BambooSegmented(label: "Page", selection: $showsData,
+                                        segments: [("Connection", false), ("Data", true)], fills: true)
+                    }
+                    if draft.takesHints, showsData {
+                        HintsEditor(draft: $draft, targets: linkTargets)
+                    } else {
+                        fields
+                    }
                 }
                 .padding([.horizontal, .top])
                 .padding(.bottom, 4)
@@ -54,15 +63,25 @@ struct ConnectionSheet: View {
             .padding()
         }
         .disabled(saving)
-        .frame(width: 520, height: 620)
+        .frame(width: 560, height: 620)
         .themedSheet(model.workspace.groups.first { $0.id == draft.groupID })
         .confirmationDialog("Discard unwritten changes?", isPresented: $confirmingDiscard) {
             Button("Save and discard", role: .destructive) { save(discarding: true) }
         } message: {
             Text("Tabs of this connection hold edits that were never written. Saving reconnects them and drops the edits.")
         }
-        .onChange(of: draft) { testResult = nil }
+        .onChange(of: draft) { old, new in
+            // What the data means does not change how to log in.
+            var old = old
+            (old.links, old.valueNames, old.traced) = (new.links, new.valueNames, new.traced)
+            if old != new { testResult = nil }
+        }
         .onChange(of: password) { testResult = nil }
+    }
+
+    private var linkTargets: [Connection] {
+        let own = draft.connectionID
+        return model.workspace.connections.filter { $0.groupID == draft.groupID && $0.engine == .mariadb && $0.id != own }
     }
 
     private var engines: some View {
@@ -147,7 +166,7 @@ struct ConnectionSheet: View {
         guard let connection = draft.connection() else { return }
         let newPassword: String? = removePassword ? "" : (password.isEmpty ? nil : password)
         // A changed connection starts a new session, which would drop unwritten edits.
-        let changed = newPassword != nil || model.workspace.connection(connection.id) != connection
+        let changed = newPassword != nil || model.workspace.connection(connection.id)?.connectsLike(connection) != true
         if !discarding, changed, model.pendingChanges(connection: connection.id) > 0 {
             confirmingDiscard = true
             return
