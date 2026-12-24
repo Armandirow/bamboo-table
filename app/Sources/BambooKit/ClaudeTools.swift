@@ -1,8 +1,11 @@
 @preconcurrency import BambooCore
 import Foundation
 
-/// What Claude can do with a database: look and read.
+/// What Claude can do with a database: look, read and, where it can, change what the user accepts.
 public protocol DatabaseTools: Sendable {
+    var canChange: Bool { get }
+    /// Runs one statement the user has accepted, once. Never one that removes data.
+    func change(sql: String) async throws -> QueryResult
     func tables() async throws -> String
     func describe(table: String) async throws -> String
     func run(sql: String) async throws -> QueryResult
@@ -13,6 +16,31 @@ public protocol DatabaseTools: Sendable {
 /// A read refused before it reaches the server.
 struct ToolRefusal: LocalizedError {
     let errorDescription: String?
+}
+
+/// Removing data is for the user alone. The words are enough to refuse, wherever they stand: better one
+/// harmless statement too many.
+func removalRefusal(_ sql: String) -> ToolRefusal? {
+    guard namesRemoval(sql: sql) || reviewSql(sql: sql).kind == .removal else { return nil }
+    return ToolRefusal(errorDescription:
+        "Removing data is never run from here. Write the SQL in a ```sql block for the user to run.")
+}
+
+/// Why a statement cannot be proposed as a change, if it cannot.
+func changeRefusal(_ sql: String) -> ToolRefusal? {
+    if let refusal = removalRefusal(sql) { return refusal }
+    if splitStatements(sql: sql).count != 1 { return ToolRefusal(errorDescription: "Only a single statement can be run.") }
+    if reviewSql(sql: sql).kind == .read { return ToolRefusal(errorDescription: "This only reads: use run_query.") }
+    if usedDatabase(sql: sql) != nil {
+        return ToolRefusal(errorDescription: "The database is the one the tab shows. Qualify the table's name instead.")
+    }
+    return lockRefusal(sql)
+}
+
+/// Locks would hold up the server's writers, and a named one outlasts the statement.
+func lockRefusal(_ sql: String) -> ToolRefusal? {
+    guard sql.firstMatch(of: /(?i)\b(lock|get_lock)\b/) != nil else { return nil }
+    return ToolRefusal(errorDescription: "Statements that take locks are not run.")
 }
 
 /// A list too long for Claude to take in is cut, rather than lost.
@@ -83,22 +111,31 @@ public actor MariaTools: DatabaseTools {
         }
     }
 
+    public nonisolated var canChange: Bool { true }
+
+    public func change(sql: String) async throws -> QueryResult {
+        if let refusal = changeRefusal(sql) { throw refusal }
+        return try await send(sql, access: .readWrite)
+    }
+
     public func run(sql: String) async throws -> QueryResult {
+        if let refusal = removalRefusal(sql) { throw refusal }
         // A read-only transaction still lets KILL and SET GLOBAL through, so the statement is checked too.
         guard classify(sql: sql) == .read else {
             throw ToolRefusal(errorDescription: "Only a single statement that reads can be run.")
         }
-        // Locks would hold up the server's writers, and a named one outlasts the statement.
-        guard sql.firstMatch(of: /(?i)\b(lock|get_lock)\b/) == nil else {
-            throw ToolRefusal(errorDescription: "Statements that take locks are not run.")
-        }
+        if let refusal = lockRefusal(sql) { throw refusal }
+        return try await send("SET STATEMENT max_statement_time = 30 FOR \(sql)", access: .readOnly)
+    }
+
+    private func send(_ sql: String, access: Access) async throws -> QueryResult {
         let asked = cancels
         return try await connected { service, _ in
             // Stopped while connecting: there was nothing to kill yet, so do not start.
             guard asked == cancels else { throw ToolRefusal(errorDescription: "Cancelled.") }
             running = true
             defer { running = false }
-            return try await service.run("SET STATEMENT max_statement_time = 30 FOR \(sql)", access: .readOnly)
+            return try await service.run(sql, access: access)
         }
     }
 
@@ -148,7 +185,14 @@ public actor ClickHouseTools: DatabaseTools {
         return clipped(columns.map { "\($0.name) \($0.kind)\($0.key ? " (sorting key)" : "")" }.joined(separator: "\n"))
     }
 
+    public nonisolated var canChange: Bool { false }
+
+    public func change(sql: String) async throws -> QueryResult {
+        throw ToolRefusal(errorDescription: "ClickHouse is read only here.")
+    }
+
     public func run(sql: String) async throws -> QueryResult {
+        if let refusal = removalRefusal(sql) { throw refusal }
         let asked = cancels
         let service = try await connected()
         guard asked == cancels else { throw ToolRefusal(errorDescription: "Cancelled.") }

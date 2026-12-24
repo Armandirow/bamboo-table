@@ -86,13 +86,28 @@ struct ClaudeConversation: View {
         }
         .padding(8)
         .onAppear { typing = true }
+        .sheet(isPresented: Binding(get: { lastQuestion != nil }, set: { _ in })) {
+            if let (id, sql) = lastQuestion {
+                ConfirmSheet(title: "Really run what Claude wrote?", sql: sql, note: "This may not be possible to undo.",
+                             action: "Run", isLast: true, confirm: { _ in chat.answer(id, allow: true) },
+                             cancel: { chat.answer(id, allow: false) })
+            }
+        }
+    }
+
+    /// A statement accepted once that needs it again.
+    private var lastQuestion: (id: Int, sql: String)? {
+        guard let entry = chat.entries.last(where: { $0.id == chat.waiting }),
+              case .query(let sql, .waiting(let given, _, _)) = entry.kind, given > 0 else { return nil }
+        return (entry.id, sql)
     }
 
     private var welcome: some View {
         Text("""
         Ask for stats on a table, a join, or why a query is slow.
 
-        Claude can list tables and run queries that read. Your questions, the table and column names, the SQL in \
+        Claude can list tables and run queries that read. On MariaDB it can also propose changes, which run only if \
+        you accept them. It never removes data. Your questions, the table and column names, the SQL in \
         the editor and the rows its queries return are sent to Anthropic.
         """)
         .foregroundStyle(.secondary)
@@ -174,11 +189,22 @@ struct ClaudeConversation: View {
         VStack(alignment: .leading, spacing: 4) {
             codeBlock(sql)
             switch state {
-            case .waiting:
-                HStack {
-                    Text("Run this query?").fontWeight(.semibold)
-                    Button("Run") { chat.answer(id, allow: true) }.buttonStyle(.bamboo)
-                    Button("Don't run") { chat.answer(id, allow: false) }.buttonStyle(.bambooPlain)
+            case .waiting(let given, _, let kind):
+                if kind == .unknown {
+                    Label("BambooTable does not recognise this statement. It could remove data.",
+                          systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
+                if kind == .wideUpdate {
+                    Label("It has no WHERE, so it changes every row.",
+                          systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
+                // The second question is a sheet.
+                if given == 0 {
+                    HStack {
+                        Text(kind == .read ? "Run this query?" : "Run this change?").fontWeight(.semibold)
+                        Button("Run") { chat.answer(id, allow: true) }.buttonStyle(.bamboo)
+                        Button("Don't run") { chat.answer(id, allow: false) }.buttonStyle(.bambooPlain)
+                    }
                 }
             case .running:
                 Text("Running…").foregroundStyle(.secondary)
@@ -189,6 +215,8 @@ struct ClaudeConversation: View {
                     }
                 }
                 .foregroundStyle(.secondary)
+            case .changed(let rows):
+                Text("\(rows) rows affected").foregroundStyle(.secondary)
             case .refused:
                 Text("Not run").foregroundStyle(.secondary)
             case .failed(let reason):

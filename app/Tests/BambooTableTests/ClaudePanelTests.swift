@@ -6,6 +6,8 @@ import Testing
 @testable import BambooTable
 
 private struct StubTools: DatabaseTools {
+    var canChange: Bool { true }
+    func change(sql: String) async throws -> QueryResult { fatalError() }
     func tables() async throws -> String { "" }
     func describe(table: String) async throws -> String { "" }
     func run(sql: String) async throws -> QueryResult { fatalError() }
@@ -23,7 +25,7 @@ private struct SilentClaude: ClaudeProcess {
 /// The answer shows with its code apart, and a query asks before it runs.
 @Test @MainActor func claudePanelShowsTheAnswerAndAsksBeforeAQuery() async throws {
     let (lines, output) = AsyncStream.makeStream(of: String.self)
-    let chat = ClaudeChat(engine: "MariaDB", tools: StubTools(), asksFirst: { true }) { _, _, _ in
+    let chat = ClaudeChat(engine: "MariaDB", tools: StubTools(), levels: { ConfirmationLevels(reads: .once, changes: .once) }) { _, _, _ in
         SilentClaude(lines: lines)
     }
     let host = NSHostingView(rootView: ClaudeConversation(chat: chat, context: { "" }, insert: { _ in }))
@@ -47,7 +49,16 @@ private struct SilentClaude: ClaudeProcess {
     for expected in ["join them", "the join", "SELECT joined", "To editor", "SELECT waiting", "Run this query?", "Stop"] {
         #expect(text.contains(expected), "\(expected) in: \(text)")
     }
+    chat.answer(try #require(chat.waiting), allow: false)
+    _ = await asked.value
+    let change = Task { await chat.call("run_change", ["sql": "CALL mystery()"]) }
+    for _ in 0..<200 where chat.waiting == nil { try await Task.sleep(for: .milliseconds(5)) }
+    settle()
+    let warned = try drawnText(in: host).joined(separator: " ")
+    for expected in ["Run this change?", "does not recognise"] {
+        #expect(warned.contains(expected), "\(expected) in: \(warned)")
+    }
     #expect(!text.contains("**the") && !text.contains("```"), "\(text)")
     await chat.close()
-    _ = await asked.value
+    _ = await change.value
 }

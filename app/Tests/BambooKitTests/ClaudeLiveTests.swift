@@ -18,6 +18,13 @@ import Testing
                 "SELECT * INTO OUTFILE '/tmp/x' FROM user"] {
         await #expect(throws: (any Error).self, "\(sql)") { try await maria.run(sql: sql) }
     }
+    for sql in ["DROP TABLE user", "DELETE FROM user", "EXECUTE IMMEDIATE 'DROP TABLE user'", "SELECT 1", "USE sys"] {
+        await #expect(throws: (any Error).self, "\(sql)") { try await maria.change(sql: sql) }
+    }
+    _ = try await maria.change(sql: "CREATE TABLE IF NOT EXISTS test_bamboo_change (id INT PRIMARY KEY, n INT)")
+    _ = try await maria.change(sql: "REPLACE INTO test_bamboo_change VALUES (1, 1)")
+    #expect(try await maria.change(sql: "UPDATE test_bamboo_change SET n = n + 1 WHERE id = 1").affectedRows == 1)
+    #expect(try await maria.run(sql: "SELECT n FROM test_bamboo_change").rows == [[.text(value: "2", truncated: false)]])
     await maria.close()
 
     let house = ClickHouseTools(config: ClickHouseConfig(host: "127.0.0.1", port: 38123, user: nil,
@@ -34,7 +41,7 @@ import Testing
     let house = ClickHouseTools(config: ClickHouseConfig(host: "127.0.0.1", port: 38123, user: nil,
                                                          password: "bamboo-test-pw", database: nil, tls: false, tunnel: nil),
                                 connector: RustClickHouse.connect)
-    let chat = ClaudeChat(engine: "ClickHouse", tools: house, asksFirst: { false }, launcher: RealClaude.launch)
+    let chat = ClaudeChat(engine: "ClickHouse", tools: house, levels: { .careful }, launcher: RealClaude.launch)
     await chat.send("Run a query that multiplies 1234 by 5678 and tell me the number, digits only.", context: "")
     for _ in 0..<600 where chat.isBusy { try await Task.sleep(for: .milliseconds(200)) }
     let said = chat.entries.compactMap { if case .claude(let text) = $0.kind { text } else { nil } }.joined()

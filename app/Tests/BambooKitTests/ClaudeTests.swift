@@ -166,14 +166,22 @@ final class FakeClaude: ClaudeProcess {
 }
 
 final class FakeTools: DatabaseTools {
+    let canChange: Bool
     let ran = Mutex<[String]>([])
+    let changed = Mutex<[String]>([])
     let cancels = Mutex(0)
     let closes = Mutex(0)
+    init(canChange: Bool = true) { self.canChange = canChange }
+    func change(sql: String) async throws -> QueryResult {
+        changed.withLock { $0.append(sql) }
+        if sql.contains("lost") { throw CoreError.ConnectionLost(message: "gone") }
+        return QueryResult(columns: [], rows: [], capped: false, affectedRows: 3, elapsedMs: 1, target: .readOnly(reason: ""))
+    }
     func tables() async throws -> String { "orders" }
     func describe(table: String) async throws -> String { "id int" }
     func run(sql: String) async throws -> QueryResult {
         ran.withLock { $0.append(sql) }
-        if sql == "bad" { throw CoreError.Database(message: "no such column") }
+        if sql == "SELECT bad" { throw CoreError.Database(message: "no such column") }
         let rows = (0..<150).map { [Cell.text(value: "\($0)", truncated: false)] }
         return QueryResult(columns: [ResultColumn(name: "id", typeName: "long", source: nil)], rows: rows,
                            capped: false, affectedRows: 0, elapsedMs: 1, target: .readOnly(reason: ""))
@@ -182,9 +190,11 @@ final class FakeTools: DatabaseTools {
     func close() async { closes.withLock { $0 += 1 } }
 }
 
-@MainActor private func chat(asks: Bool = false) -> (ClaudeChat, FakeClaude, FakeTools) {
-    let (process, tools) = (FakeClaude(), FakeTools())
-    let chat = ClaudeChat(engine: "MariaDB", tools: tools, asksFirst: { asks }) { _, _, _ in process }
+@MainActor private func chat(asks: Bool = false, changes: Confirmations = .once,
+                             canChange: Bool = true) -> (ClaudeChat, FakeClaude, FakeTools) {
+    let (process, tools) = (FakeClaude(), FakeTools(canChange: canChange))
+    let levels = ConfirmationLevels(reads: asks ? .once : .none, changes: changes)
+    let chat = ClaudeChat(engine: "MariaDB", tools: tools, levels: { levels }) { _, _, _ in process }
     return (chat, process, tools)
 }
 
@@ -215,7 +225,7 @@ final class FakeTools: DatabaseTools {
     #expect(tools.ran.withLock { $0 } == ["SELECT id"])
     guard case .query(let sql, .done(_, let rows)) = chat.entries.last?.kind else { Issue.record("\(chat.entries)"); return }
     #expect(sql == "SELECT id" && rows == 150)
-    let failed = await chat.call("run_query", ["sql": "bad"])
+    let failed = await chat.call("run_query", ["sql": "SELECT bad"])
     #expect(failed.isError && failed.text == "no such column")
     #expect(await chat.call("list_tables", [:]).text == "orders")
     #expect(await chat.call("drop_table", [:]).isError)
@@ -281,4 +291,120 @@ final class FakeTools: DatabaseTools {
     #expect(blocks == [.text("Stats:"), .table([["Country", "n"], ["BE", "1"], ["a | b", ""]]), .text("end")])
     #expect(messageBlocks("| not a table") == [.text("| not a table")])
     #expect(messageBlocks("```\n| a |\n|---|\n```") == [.code("| a |\n|---|")])
+}
+
+// MARK: Changes
+
+private let removals = [
+    "DELETE FROM t WHERE id=1", "drop table t", "TRUNCATE t", "ALTER TABLE t DROP COLUMN a", "SELECT 'drop'",
+    "EXECUTE IMMEDIATE 'DROP TABLE t'", "CREATE OR REPLACE TABLE t (a int)", "/*! DROP TABLE t */",
+]
+
+@Test @MainActor func claudeNeverRemoves() async throws {
+    let (chat, _, tools) = chat()
+    for sql in removals {
+        for tool in ["run_query", "run_change"] {
+            let answer = await chat.call(tool, ["sql": sql])
+            #expect(answer.isError && answer.text.hasPrefix("Removing data is never run from here."), "\(tool) \(sql): \(answer.text)")
+        }
+    }
+    #expect(tools.ran.withLock { $0.isEmpty } && tools.changed.withLock { $0.isEmpty } && chat.waiting == nil)
+    await chat.close()
+
+    // The tools hold by themselves too.
+    let (maria, house) = (FakeMaria(), FakeClickHouse())
+    let config = clickHouseConfig(Connection(groupID: UUID(), name: "c", engine: .clickhouse, host: "h", port: 8123), password: nil)
+    let mariaTools = MariaTools(config: testConfig, connector: maria.connector, database: { "shop" })
+    let houseTools = ClickHouseTools(config: config, connector: house.connector)
+    for sql in removals {
+        await #expect(throws: (any Error).self, "\(sql)") { try await mariaTools.run(sql: sql) }
+        await #expect(throws: (any Error).self, "\(sql)") { try await mariaTools.change(sql: sql) }
+        await #expect(throws: (any Error).self, "\(sql)") { try await houseTools.run(sql: sql) }
+        await #expect(throws: (any Error).self, "\(sql)") { try await houseTools.change(sql: sql) }
+    }
+    #expect(maria.log.withLock { $0.runs.isEmpty } && house.calls.withLock { $0.isEmpty })
+}
+
+@Test @MainActor func changesGoThroughTheirOwnToolOnly() async {
+    let (chat, _, tools) = chat()
+    for (tool, sql) in [("run_query", "INSERT INTO t VALUES (1)"), ("run_query", "CALL p()"), ("run_change", "SELECT 1"),
+                        ("run_change", "USE other"), ("run_change", "INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)"),
+                        ("run_change", "")] {
+        #expect(await chat.call(tool, ["sql": sql]).isError, "\(tool) \(sql)")
+    }
+    #expect(tools.ran.withLock { $0.isEmpty } && tools.changed.withLock { $0.isEmpty } && chat.waiting == nil)
+    await chat.close()
+}
+
+@Test @MainActor func aChangeWaitsForTheUser() async {
+    let (chat, _, tools) = chat()
+    let sql = "INSERT INTO t VALUES (1)"
+    for allow in [false, true] {
+        let asked = Task { await chat.call("run_change", ["sql": sql]) }
+        await settle { chat.waiting != nil }
+        #expect(chat.entries.last?.kind == .query(sql, .waiting(given: 0, total: 1, kind: .change)))
+        #expect(tools.changed.withLock { $0.isEmpty })
+        if let id = chat.waiting { chat.answer(id, allow: allow) }
+        let answer = await asked.value
+        #expect(answer.isError != allow)
+        if allow { #expect(answer.text == "3 rows affected") }
+    }
+    #expect(tools.changed.withLock { $0 } == [sql] && chat.entries.last?.kind == .query(sql, .changed(rows: 3)))
+    await chat.close()
+}
+
+@Test @MainActor func aWideUpdateIsAskedTwice() async {
+    let (chat, _, tools) = chat()
+    let asked = Task { await chat.call("run_change", ["sql": "UPDATE t SET a = 1"]) }
+    await settle { chat.waiting != nil }
+    if let id = chat.waiting { chat.answer(id, allow: true) }
+    await settle { chat.waiting != nil }
+    #expect(chat.entries.last?.kind == .query("UPDATE t SET a = 1", .waiting(given: 1, total: 2, kind: .wideUpdate)))
+    #expect(tools.changed.withLock { $0.isEmpty })
+    if let id = chat.waiting { chat.answer(id, allow: true) }
+    #expect(await !asked.value.isError && tools.changed.withLock { $0.count } == 1)
+    await chat.close()
+}
+
+@Test @MainActor func whatIsNotRecognisedIsAskedWithAWarning() async {
+    let (chat, _, tools) = chat()
+    let asked = Task { await chat.call("run_change", ["sql": "CALL p()"]) }
+    await settle { chat.waiting != nil }
+    #expect(chat.entries.last?.kind == .query("CALL p()", .waiting(given: 0, total: 1, kind: .unknown)))
+    await chat.stop()
+    #expect(await asked.value.isError && tools.changed.withLock { $0.isEmpty })
+    await chat.close()
+}
+
+@Test @MainActor func onlyMariaDBOffersChanges() async {
+    let (chat, _, tools) = chat(canChange: false)
+    let answer = await chat.call("run_change", ["sql": "INSERT INTO t VALUES (1)"])
+    #expect(answer.isError && answer.text == "There is no tool run_change." && tools.changed.withLock { $0.isEmpty })
+    #expect(chat.toolList.map(\.name) == ["list_tables", "describe_table", "run_query"])
+    #expect(!chat.prompt.contains("run_change"))
+    await chat.close()
+    let (other, _, _) = changingChat()
+    #expect(other.toolList.last?.name == "run_change" && other.prompt.contains("You cannot remove anything"))
+    await other.close()
+}
+
+@MainActor private func changingChat() -> (ClaudeChat, FakeClaude, FakeTools) { chat() }
+
+@Test @MainActor func aLostConnectionDuringAChangeIsNotRetried() async {
+    let (chat, _, tools) = chat()
+    let asked = Task { await chat.call("run_change", ["sql": "INSERT INTO lost VALUES (1)"]) }
+    await settle { chat.waiting != nil }
+    if let id = chat.waiting { chat.answer(id, allow: true) }
+    let answer = await asked.value
+    #expect(answer.isError && answer.text.contains("It may or may not have run"))
+    #expect(tools.changed.withLock { $0.count } == 1)
+    await chat.close()
+}
+
+@Test @MainActor func anAcceptedChangeIsSentToWrite() async throws {
+    let fake = FakeMaria()
+    let tools = MariaTools(config: testConfig, connector: fake.connector, database: { "shop" })
+    _ = try await tools.change(sql: "INSERT INTO t VALUES (1)")
+    #expect(fake.log.withLock { $0.runs.map(\.0) } == ["USE `shop`", "INSERT INTO t VALUES (1)"])
+    #expect(fake.log.withLock { $0.runs.last?.1 } == .readWrite)
 }

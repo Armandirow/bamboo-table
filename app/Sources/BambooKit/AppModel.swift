@@ -246,9 +246,8 @@ public final class AppModel {
             tools = ClickHouseTools(config: clickHouseConfig(connection, password: password), connector: clickhouse)
         }
         let groupID = connection.groupID
-        let chat = ClaudeChat(engine: engine, tools: tools, asksFirst: { [weak self] in
-            // An unknown group is treated as one that asks.
-            self?.workspace.groups.first { $0.id == groupID }?.agent.reads != Confirmations.none
+        let chat = ClaudeChat(engine: engine, tools: tools, levels: { [weak self] in
+            self?.workspace.groups.first { $0.id == groupID }?.agent ?? .careful
         }, launcher: claude)
         chats[tabID] = (connection, chat)
         return chat
