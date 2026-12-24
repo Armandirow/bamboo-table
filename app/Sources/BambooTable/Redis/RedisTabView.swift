@@ -49,6 +49,9 @@ struct RedisTabView: View {
 
     private var detail: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if session.closedForInactivity {
+                ReconnectedStrip { session.closedForInactivity = false }
+            }
             if let error = session.errorMessage {
                 ErrorStrip(text: error) { session.errorMessage = nil }
             }

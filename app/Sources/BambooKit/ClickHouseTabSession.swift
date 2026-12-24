@@ -17,6 +17,8 @@ public final class ClickHouseTabSession: LiveSession {
 
     public let config: ClickHouseConfig
     public private(set) var state = State.connecting
+    /// Set when the connection was opened again after being closed for inactivity.
+    public var closedForInactivity = false
     public var view = ClickHouseView.query
     public var errorMessage: String?
     public private(set) var tables: [ChTable] = []
@@ -49,6 +51,8 @@ public final class ClickHouseTabSession: LiveSession {
     @ObservationIgnored private let levels: () -> ConfirmationLevels
     @ObservationIgnored private var service: (any ClickHouseService)?
     @ObservationIgnored private var started = false
+    @ObservationIgnored let idle = IdleClock()
+    @ObservationIgnored private let sleeper = Sleeper<any ClickHouseService>()
     @ObservationIgnored private var closed = false
     @ObservationIgnored private var link = 0
     // Bumped when what is wanted changes, so late answers are thrown away.
@@ -87,6 +91,10 @@ public final class ClickHouseTabSession: LiveSession {
 
     public func reconnect() async {
         started = true
+        idle.begin()
+        defer { idle.end() }
+        sleeper.forget()
+        closedForInactivity = false
         state = .connecting
         errorMessage = nil
         await dropService()
@@ -104,9 +112,28 @@ public final class ClickHouseTabSession: LiveSession {
 
     public func close() async {
         closed = true
+        sleeper.forget()
         cancel()
         cancelPreview()
         await dropService()
+    }
+
+    func sleep() async {
+        guard service != nil, !idle.isBusy else { return }
+        sleeper.fallAsleep()
+        await dropService()
+    }
+
+    /// The connection, opened again if it was closed for inactivity. Nil when there is none to be had.
+    private func awake() async -> (any ClickHouseService)? {
+        if service == nil {
+            await sleeper.wake(connect: { [connector, config] in try await connector(config) },
+                               close: { await $0.close() }, opened: { service in
+                self.service = service
+                self.closedForInactivity = true
+            }, failed: { self.state = .failed(message(of: $0)) })
+        }
+        return service
     }
 
     private func dropService() async {
@@ -119,7 +146,9 @@ public final class ClickHouseTabSession: LiveSession {
     /// Runs a request and gives its answer. A server out of reach ends the session, anything else is told.
     private func attempt<T: Sendable>(stale: () -> Bool = { false }, failed: (String) -> Void,
                                       _ work: (any ClickHouseService) async throws -> T) async -> T? {
-        guard let service else { return nil }
+        idle.begin()
+        defer { idle.end() }
+        guard let service = await awake() else { return nil }
         let link = link
         do {
             return try await work(service)
@@ -227,7 +256,7 @@ public final class ClickHouseTabSession: LiveSession {
     }
 
     public func run(sql: String, selection: NSRange) async {
-        guard !isRunning, confirmation == nil, service != nil,
+        guard !isRunning, confirmation == nil, service != nil || sleeper.isAsleep,
               let statement = statement(in: sql, selection: selection) else { return }
         // The core sends nothing but reads here.
         let review = SqlReview(kind: .read, verb: "", target: nil, needsName: false)

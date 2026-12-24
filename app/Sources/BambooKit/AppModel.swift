@@ -26,6 +26,13 @@ public final class AppModel {
     /// Live connections by tab, each with the settings it was opened from.
     @ObservationIgnored private var sessions: [UUID: (connection: Connection, session: any LiveSession)] = [:]
     @ObservationIgnored private var closing: [Task<Void, Never>] = []
+    /// Minutes without a request after which a connection is closed; 0 is never.
+    @ObservationIgnored public var idleMinutes: () -> Int = {
+        UserDefaults.standard.object(forKey: AppModel.idleMinutesKey) as? Int ?? AppModel.defaultIdleMinutes
+    }
+    public nonisolated static let idleMinutesKey = "idleMinutes"
+    public nonisolated static let defaultIdleMinutes = 15
+    @ObservationIgnored private var isShuttingDown = false
     /// Bumped when a session is dropped for a reason the workspace does not show.
     private var sessionGeneration = 0
 
@@ -153,7 +160,7 @@ public final class AppModel {
     /// The tab's live connection, created on first use. Nil for engines not supported yet.
     public func session(for tabID: UUID) -> TabSession? {
         _ = sessionGeneration
-        guard let tab = workspace.tabs.first(where: { $0.id == tabID }),
+        guard !isShuttingDown, let tab = workspace.tabs.first(where: { $0.id == tabID }),
               let connection = workspace.connection(tab.connectionID), connection.engine == .mariadb
         else { return nil }
         if let existing = sessions[tabID] { return existing.session as? TabSession }
@@ -177,7 +184,7 @@ public final class AppModel {
     /// The same for a Redis tab. Nil for other engines.
     public func redisSession(for tabID: UUID) -> RedisTabSession? {
         _ = sessionGeneration
-        guard let tab = workspace.tabs.first(where: { $0.id == tabID }),
+        guard !isShuttingDown, let tab = workspace.tabs.first(where: { $0.id == tabID }),
               let connection = workspace.connection(tab.connectionID), connection.engine == .redis
         else { return nil }
         if let existing = sessions[tabID] { return existing.session as? RedisTabSession }
@@ -191,7 +198,7 @@ public final class AppModel {
     /// The same for an Elasticsearch tab. Nil for other engines.
     public func elasticSession(for tabID: UUID) -> ElasticTabSession? {
         _ = sessionGeneration
-        guard let tab = workspace.tabs.first(where: { $0.id == tabID }),
+        guard !isShuttingDown, let tab = workspace.tabs.first(where: { $0.id == tabID }),
               let connection = workspace.connection(tab.connectionID), connection.engine == .elasticsearch
         else { return nil }
         if let existing = sessions[tabID] { return existing.session as? ElasticTabSession }
@@ -205,7 +212,7 @@ public final class AppModel {
     /// The same for a ClickHouse tab. Nil for other engines.
     public func clickHouseSession(for tabID: UUID) -> ClickHouseTabSession? {
         _ = sessionGeneration
-        guard let tab = workspace.tabs.first(where: { $0.id == tabID }),
+        guard !isShuttingDown, let tab = workspace.tabs.first(where: { $0.id == tabID }),
               let connection = workspace.connection(tab.connectionID), connection.engine == .clickhouse
         else { return nil }
         if let existing = sessions[tabID] { return existing.session as? ClickHouseTabSession }
@@ -220,7 +227,7 @@ public final class AppModel {
     /// The tab's conversation with Claude. Nil for engines Claude cannot read yet.
     public func claudeChat(for tabID: UUID) -> ClaudeChat? {
         _ = sessionGeneration
-        guard let tab = workspace.tabs.first(where: { $0.id == tabID }),
+        guard !isShuttingDown, let tab = workspace.tabs.first(where: { $0.id == tabID }),
               let connection = workspace.connection(tab.connectionID),
               connection.engine == .mariadb || connection.engine == .clickhouse
         else { return nil }
@@ -288,10 +295,36 @@ public final class AppModel {
         closing = []
     }
 
-    /// Ends every connection, and with it every SSH tunnel.
-    public func closeSessions() async {
+    private var liveSessions: [any LiveSession] { sessions.values.map(\.session) + chats.values.map(\.chat) }
+
+    /// A change is on its way to a server, which quitting would interrupt.
+    public var isWriting: Bool { liveSessions.contains { $0.isWriting } }
+
+    /// Closes the connections nobody has used for a while.
+    public func closeIdle(at now: Date = Date()) {
+        let minutes = idleMinutes()
+        guard minutes > 0 else { return }
+        for session in liveSessions where session.idle.isIdle(for: Double(minutes) * 60, at: now) {
+            closing.append(Task { await session.sleep() })
+        }
+    }
+
+    /// Ends every query, connection, SSH tunnel and Claude. Past the limit, it leaves the rest to the exit.
+    public func shutDown(limit: Duration = .seconds(3)) async {
+        isShuttingDown = true
+        flush()
         drop { _ in true }
-        await sessionsClosed()
+        let (ended, end) = AsyncStream.makeStream(of: Void.self)
+        // Not a task group, which would wait for a server that does not answer.
+        Task {
+            await sessionsClosed()
+            end.yield()
+        }
+        Task {
+            try? await Task.sleep(for: limit)
+            end.yield()
+        }
+        for await _ in ended { break }
     }
 
     private func dropStaleSessions() {

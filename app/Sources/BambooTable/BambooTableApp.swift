@@ -16,6 +16,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "light": NSApp.appearance = NSAppearance(named: .aqua)
         default: break
         }
+        Task {
+            while true {
+                try? await Task.sleep(for: .seconds(15))
+                model.closeIdle()
+            }
+        }
     }
 
     @MainActor func applicationWillTerminate(_ notification: Notification) { model.flush() }
@@ -25,13 +31,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @MainActor func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard model.hasPendingChanges else { return .terminateNow }
+        if model.hasPendingChanges, !asks("Quit and lose unwritten changes?",
+                                          "Some rows were edited but not written to the database.") { return .terminateCancel }
+        if model.isWriting, !asks("A change is still being written. Quit anyway?",
+                                  "It may or may not reach the database.") { return .terminateCancel }
+        Task {
+            await model.shutDown()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
+    @MainActor private func asks(_ question: String, _ why: String) -> Bool {
         let alert = NSAlert()
-        alert.messageText = "Quit and lose unwritten changes?"
-        alert.informativeText = "Some rows were edited but not written to the database."
+        alert.messageText = question
+        alert.informativeText = why
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Quit").hasDestructiveAction = true
-        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        return alert.runModal() == .alertSecondButtonReturn
     }
 }
 
@@ -49,5 +66,7 @@ struct BambooTableApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .commands { TabCommands(model: delegate.model, ui: ui) }
+
+        Settings { SettingsView() }
     }
 }

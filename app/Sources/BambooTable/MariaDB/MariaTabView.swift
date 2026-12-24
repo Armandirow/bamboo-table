@@ -33,6 +33,9 @@ struct MariaTabView: View {
                 }
                 Spacer()
             }
+            if session.closedForInactivity {
+                ReconnectedStrip(losesSession: true) { session.closedForInactivity = false }
+            }
             if let error = session.errorMessage {
                 ErrorStrip(text: error) { session.errorMessage = nil }
             }

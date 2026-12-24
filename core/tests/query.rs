@@ -167,3 +167,25 @@ async fn read_only_run_blocks_writing_function() {
     assert!(s.run(format!("SELECT {db}.sneaky()"), Access::ReadOnly).await.is_err());
     assert_eq!(run(&s, &format!("SELECT * FROM {db}.t")).await.row_count(), 3);
 }
+
+#[tokio::test]
+#[ignore]
+async fn closing_stops_a_running_query() {
+    let (s, db) = fixture().await;
+    let (watcher, _) = fixture().await;
+    let sql = format!("SELECT SLEEP(30), '{db}_mark'");
+    let running = {
+        let (s, sql) = (s.clone(), sql.clone());
+        tokio::spawn(async move { s.run(sql, Access::ReadOnly).await.map(|_| ()) })
+    };
+    let count = format!(
+        "SELECT ID FROM information_schema.PROCESSLIST WHERE INFO LIKE '%{db}\\_mark%' AND ID <> CONNECTION_ID()"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(run(&watcher, &count).await.row_count(), 1);
+    let start = Instant::now();
+    s.close().await;
+    assert!(start.elapsed() < Duration::from_secs(3));
+    let _ = running.await.unwrap();
+    assert_eq!(run(&watcher, &count).await.row_count(), 0);
+}

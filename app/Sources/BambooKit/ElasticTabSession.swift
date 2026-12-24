@@ -19,6 +19,8 @@ public final class ElasticTabSession: LiveSession {
 
     public let config: ElasticConfig
     public private(set) var state = State.connecting
+    /// Set when the connection was opened again after being closed for inactivity.
+    public var closedForInactivity = false
     public var view = ElasticView.documents
     public var errorMessage: String?
     public private(set) var health: String?
@@ -40,6 +42,8 @@ public final class ElasticTabSession: LiveSession {
     @ObservationIgnored private let connector: ElasticConnector
     @ObservationIgnored private var service: (any ElasticService)?
     @ObservationIgnored private var started = false
+    @ObservationIgnored let idle = IdleClock()
+    @ObservationIgnored private let sleeper = Sleeper<any ElasticService>()
     @ObservationIgnored private var closed = false
     // Bumped when what is wanted changes, so late answers are thrown away.
     @ObservationIgnored private var searchAsked = 0
@@ -92,6 +96,10 @@ public final class ElasticTabSession: LiveSession {
 
     public func reconnect() async {
         started = true
+        idle.begin()
+        defer { idle.end() }
+        sleeper.forget()
+        closedForInactivity = false
         state = .connecting
         errorMessage = nil
         await dropService()
@@ -110,10 +118,29 @@ public final class ElasticTabSession: LiveSession {
 
     public func close() async {
         closed = true
+        sleeper.forget()
         searchAsked += 1
         fieldsAsked += 1
         requestAsked += 1
         await dropService()
+    }
+
+    func sleep() async {
+        guard service != nil, !idle.isBusy else { return }
+        sleeper.fallAsleep()
+        await dropService()
+    }
+
+    /// The connection, opened again if it was closed for inactivity. Nil when there is none to be had.
+    private func awake() async -> (any ElasticService)? {
+        if service == nil {
+            await sleeper.wake(connect: { [connector, config] in try await connector(config) },
+                               close: { await $0.close() }, opened: { service in
+                self.service = service
+                self.closedForInactivity = true
+            }, failed: { self.state = .failed(message(of: $0)) })
+        }
+        return service
     }
 
     private func dropService() async {
@@ -126,7 +153,9 @@ public final class ElasticTabSession: LiveSession {
     /// Runs a request and gives its answer. A server out of reach ends the session, anything else is shown.
     private func attempt<T: Sendable>(stale: () -> Bool = { false },
                                       _ work: (any ElasticService) async throws -> T) async -> T? {
-        guard let service else { return nil }
+        idle.begin()
+        defer { idle.end() }
+        guard let service = await awake() else { return nil }
         let link = link
         do {
             return try await work(service)

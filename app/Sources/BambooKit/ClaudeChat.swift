@@ -37,6 +37,9 @@ public final class ClaudeChat: LiveSession {
     public private(set) var waiting: Int?
 
     var pendingCount: Int { 0 }
+    @ObservationIgnored let idle = IdleClock()
+    /// Whether the tools may hold a connection.
+    @ObservationIgnored private var isConnected = false
 
     @ObservationIgnored private let engine: String
     @ObservationIgnored private let tools: any DatabaseTools
@@ -193,9 +196,9 @@ public final class ClaudeChat: LiveSession {
         do {
             switch name {
             case "list_tables":
-                return ToolReply(text: try await tools.tables(), isError: false)
+                return ToolReply(text: try await using { try await $0.tables() }, isError: false)
             case "describe_table":
-                return ToolReply(text: try await tools.describe(table: arguments["table"] ?? ""), isError: false)
+                return ToolReply(text: try await using { try await $0.describe(table: arguments["table"] ?? "") }, isError: false)
             case "run_query":
                 break
             default:
@@ -217,7 +220,7 @@ public final class ClaudeChat: LiveSession {
             set(id, .query(sql, .running))
         }
         do {
-            let result = try await tools.run(sql: sql)
+            let result = try await using { try await $0.run(sql: sql) }
             let shown = Array(result.rows.prefix(Self.rowsForClaude))
             let preview = copyText(.chat, columns: result.columns, rows: Array(shown.prefix(20))).text
             set(id, .query(sql, .done(preview: preview, rows: result.rows.count)))
@@ -229,6 +232,20 @@ public final class ClaudeChat: LiveSession {
             set(id, .query(sql, .failed(message(of: error))))
             return ToolReply(text: message(of: error), isError: true)
         }
+    }
+
+    private func using<T: Sendable>(_ work: (any DatabaseTools) async throws -> T) async throws -> T {
+        isConnected = true
+        idle.begin()
+        defer { idle.end() }
+        return try await work(tools)
+    }
+
+    /// The tools connect again by themselves.
+    func sleep() async {
+        guard isConnected, !idle.isBusy else { return }
+        isConnected = false
+        await tools.close()
     }
 
     /// Answers the waiting query.

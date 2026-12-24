@@ -6,7 +6,16 @@ import Observation
 @MainActor protocol LiveSession: AnyObject {
     /// Changes not written yet, which closing would lose.
     var pendingCount: Int { get }
+    /// A change is on its way to the server.
+    var isWriting: Bool { get }
+    var idle: IdleClock { get }
+    /// Closes the connection and keeps what is on screen. The next request opens it again.
+    func sleep() async
     func close() async
+}
+
+extension LiveSession {
+    var isWriting: Bool { false }
 }
 
 extension TabSession: LiveSession {}
@@ -28,6 +37,8 @@ public final class RedisTabSession: LiveSession {
     public let config: RedisConfig
     public let prefix: String
     public private(set) var state = State.connecting
+    /// Set when the connection was opened again after being closed for inactivity.
+    public var closedForInactivity = false
     public var side = RedisSide.queues
     /// The last failure that left the connection usable.
     public var errorMessage: String?
@@ -59,6 +70,8 @@ public final class RedisTabSession: LiveSession {
     @ObservationIgnored private let connector: RedisConnector
     @ObservationIgnored private var service: (any RedisService)?
     @ObservationIgnored private var started = false
+    @ObservationIgnored let idle = IdleClock()
+    @ObservationIgnored private let sleeper = Sleeper<any RedisService>()
     @ObservationIgnored private var closed = false
     // Bumped when what is wanted changes, so late answers are thrown away and old scans stop.
     @ObservationIgnored private var queuesAsked = 0
@@ -85,6 +98,10 @@ public final class RedisTabSession: LiveSession {
 
     public func reconnect() async {
         started = true
+        idle.begin()
+        defer { idle.end() }
+        sleeper.forget()
+        closedForInactivity = false
         state = .connecting
         errorMessage = nil
         forget()
@@ -103,6 +120,7 @@ public final class RedisTabSession: LiveSession {
 
     public func close() async {
         closed = true
+        sleeper.forget()
         forget()
         await dropService()
     }
@@ -119,6 +137,24 @@ public final class RedisTabSession: LiveSession {
         (selectedKey, keyDetail, keyGone) = (nil, nil, false)
     }
 
+    func sleep() async {
+        guard service != nil, !idle.isBusy else { return }
+        sleeper.fallAsleep()
+        await dropService()
+    }
+
+    /// The connection, opened again if it was closed for inactivity. Nil when there is none to be had.
+    private func awake() async -> (any RedisService)? {
+        if service == nil {
+            await sleeper.wake(connect: { [connector, config] in try await connector(config) },
+                               close: { await $0.close() }, opened: { service in
+                self.service = service
+                self.closedForInactivity = true
+            }, failed: { self.state = .failed(message(of: $0)) })
+        }
+        return service
+    }
+
     private func dropService() async {
         guard let service else { return }
         self.service = nil
@@ -127,7 +163,9 @@ public final class RedisTabSession: LiveSession {
 
     /// Runs a request and gives its answer. A lost connection ends the session, anything else is shown.
     private func attempt<T: Sendable>(_ work: (any RedisService) async throws -> T) async -> T? {
-        guard let service else { return nil }
+        idle.begin()
+        defer { idle.end() }
+        guard let service = await awake() else { return nil }
         do {
             return try await work(service)
         } catch {

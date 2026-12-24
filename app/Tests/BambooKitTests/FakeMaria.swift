@@ -19,6 +19,9 @@ final class FakeMaria: MariaService {
     /// Answers the column request instead, and may wait or throw.
     let columnsHook = Mutex<(@Sendable (String) async throws -> [TableColumns])?>(nil)
     let result = Mutex(FakeMaria.people)
+    /// Run before a statement or a close is answered, and may wait or throw.
+    let runHook = Mutex<(@Sendable (String) async throws -> Void)?>(nil)
+    let closeHook = Mutex<(@Sendable () async -> Void)?>(nil)
     /// When set, browsing answers pages of a table this long.
     let tableSize = Mutex<Int?>(nil)
 
@@ -58,6 +61,7 @@ final class FakeMaria: MariaService {
     }
     func run(_ sql: String, access: Access) async throws -> QueryResult {
         log.withLock { $0.runs.append((sql, access)) }
+        if let hook = runHook.withLock({ $0 }) { try await hook(sql) }
         try check()
         return result.withLock { $0 }
     }
@@ -79,7 +83,10 @@ final class FakeMaria: MariaService {
         try check()
         log.withLock { $0.applied.append(changes) }
     }
-    func close() async { log.withLock { $0.closes += 1 } }
+    func close() async {
+        log.withLock { $0.closes += 1 }
+        if let hook = closeHook.withLock({ $0 }) { await hook() }
+    }
 }
 
 let testConfig = MariaConfig(host: "h", port: 3306, user: "u", password: nil, database: nil, tls: false, tunnel: nil)
@@ -91,4 +98,18 @@ let testConfig = MariaConfig(host: "h", port: 3306, user: "u", password: nil, da
     let session = TabSession(config: testConfig, connector: fake.connector, levels: { levels })
     await session.connect()
     return session
+}
+
+/// Something a test holds back, then lets go.
+final class Turnstile: Sendable {
+    private let arrivals = AsyncStream.makeStream(of: Void.self)
+    private let exits = AsyncStream.makeStream(of: Void.self)
+
+    /// Called by what is held back.
+    func pass() async {
+        arrivals.continuation.yield()
+        for await _ in exits.stream { break }
+    }
+    func reached() async { for await _ in arrivals.stream { break } }
+    func open() { exits.continuation.finish() }
 }

@@ -41,6 +41,9 @@ struct ClickHouseTabView: View {
                     .help("Refresh (⌘R)")
                     .accessibilityLabel("Refresh")
             }
+            if session.closedForInactivity {
+                ReconnectedStrip { session.closedForInactivity = false }
+            }
             if let error = session.errorMessage {
                 ErrorStrip(text: error) { session.errorMessage = nil }
             }

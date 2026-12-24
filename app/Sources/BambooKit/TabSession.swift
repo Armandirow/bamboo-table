@@ -28,6 +28,8 @@ public final class TabSession {
 
     public let config: MariaConfig
     public private(set) var state = State.connecting
+    /// Set when the connection was opened again after being closed for inactivity.
+    public var closedForInactivity = false
     public private(set) var databases: [String] = []
     public private(set) var database: String?
     public private(set) var tables: [TableInfo] = []
@@ -71,6 +73,9 @@ public final class TabSession {
     /// Rows to write as soon as possible, when writes need no confirmation.
     @ObservationIgnored private var queue: [(shape: TableShape, key: [ColumnValue], removes: Bool)] = []
     @ObservationIgnored private var lastQuery: String?
+    /// The statement running may change something.
+    @ObservationIgnored private var writes = false
+    var isWriting: Bool { isApplying || writes }
     /// The database the connection was last told to use.
     @ObservationIgnored private var serverDatabase: String?
 
@@ -83,6 +88,9 @@ public final class TabSession {
     /// Bumped whenever what is shown changes, so late answers are thrown away.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var started = false
+    @ObservationIgnored let idle = IdleClock()
+    @ObservationIgnored private let sleeper = Sleeper<any MariaService>()
+    @ObservationIgnored private var closed = false
 
     public init(config: MariaConfig, connector: @escaping MariaConnector,
                 levels: @escaping () -> ConfirmationLevels) {
@@ -106,12 +114,17 @@ public final class TabSession {
 
     public func reconnect() async {
         started = true
+        idle.begin()
+        defer { idle.end() }
+        sleeper.forget()
+        closedForInactivity = false
         state = .connecting
         errorMessage = nil
         await dropService()
         serverDatabase = nil
         do {
             let service = try await connector(config)
+            guard !closed else { return await service.close() }
             self.service = service
             databases = try await service.databases()
             let wanted = [database, config.database].compactMap(\.self).first { databases.contains($0) }
@@ -128,7 +141,28 @@ public final class TabSession {
     }
 
     public func close() async {
+        closed = true
+        sleeper.forget()
         await dropService()
+    }
+
+    func sleep() async {
+        guard service != nil, !idle.isBusy else { return }
+        sleeper.fallAsleep()
+        await dropService()
+    }
+
+    /// The connection, opened again if it was closed for inactivity. Nil when there is none to be had.
+    private func awake() async -> (any MariaService)? {
+        if service == nil {
+            await sleeper.wake(connect: { [connector, config] in try await connector(config) },
+                               close: { await $0.close() }, opened: { service in
+                self.service = service
+                self.serverDatabase = nil
+                self.closedForInactivity = true
+            }, failed: { self.state = .failed(message(of: $0)) })
+        }
+        return service
     }
 
     private func dropService() async {
@@ -149,6 +183,8 @@ public final class TabSession {
     private func loadNames() {
         guard let service, let database else { return }
         namesTask = Task {
+            idle.begin()
+            defer { idle.end() }
             do {
                 let found = try await service.columns(database)
                 guard database == self.database else { return }
@@ -166,7 +202,9 @@ public final class TabSession {
 
     /// Runs a request; a lost connection ends the session, anything else is just reported.
     func attempt(_ work: (any MariaService) async throws -> Void) async {
-        guard let service else { return }
+        idle.begin()
+        defer { idle.end() }
+        guard let service = await awake() else { return }
         errorMessage = nil
         do {
             try await work(service)
@@ -309,7 +347,8 @@ public final class TabSession {
 
     /// Runs the selection, or else the statement at the cursor. `selection` counts UTF-16 units.
     public func run(sql: String, selection: NSRange) async {
-        guard !isRunning, confirmation == nil, service != nil, let statement = statement(in: sql, selection: selection) else { return }
+        guard !isRunning, confirmation == nil, service != nil || sleeper.isAsleep,
+              let statement = statement(in: sql, selection: selection) else { return }
         // Choosing a database changes nothing.
         guard usedDatabase(sql: statement) == nil else { return await execute(statement, access: .readWrite) }
         let review = reviewSql(sql: statement)
@@ -346,9 +385,14 @@ public final class TabSession {
     }
 
     private func execute(_ statement: String, access: Access) async {
-        guard let service else { return }
         isRunning = true
-        defer { isRunning = false }
+        writes = access == .readWrite && usedDatabase(sql: statement) == nil
+        idle.begin()
+        defer {
+            (isRunning, writes) = (false, false)
+            idle.end()
+        }
+        guard let service = await awake() else { return }
         queryError = nil
         onRun?(statement)
         do {
@@ -478,9 +522,13 @@ public final class TabSession {
     }
 
     private func write(_ changes: [RowChange], _ shape: TableShape) async -> Bool {
-        guard let service, state == .ready else { return false }
         isApplying = true
-        defer { isApplying = false }
+        idle.begin()
+        defer {
+            isApplying = false
+            idle.end()
+        }
+        guard let service = await awake(), state == .ready else { return false }
         applyFailure = nil
         do {
             try await service.apply(changes)
