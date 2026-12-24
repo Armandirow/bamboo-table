@@ -69,7 +69,7 @@ public final class TabSession {
     public private(set) var isApplying = false
     public var applyFailure: ApplyFailure?
     /// Rows to write as soon as possible, when writes need no confirmation.
-    @ObservationIgnored private var queue: [(shape: TableShape, key: [ColumnValue])] = []
+    @ObservationIgnored private var queue: [(shape: TableShape, key: [ColumnValue], removes: Bool)] = []
     @ObservationIgnored private var lastQuery: String?
     /// The database the connection was last told to use.
     @ObservationIgnored private var serverDatabase: String?
@@ -416,12 +416,24 @@ public final class TabSession {
     /// Records an edit at once; `flush` writes it when no confirmation is needed.
     public func set(row: EditRow, column: Int, value: String?, in shape: TableShape) {
         change(shape) { $0.set(row: row, column: column, value: value, in: shape) }
-        if case .existing(let cells) = row { enqueue(cells, shape) }
+        if case .existing(let cells) = row { enqueue(cells, shape, removes: false) }
     }
 
-    public func delete(rows: [EditRow], in shape: TableShape) {
+    /// Marks rows as deleted. When writes are immediate that sends them, which takes two confirmations;
+    /// new rows were never written, so they just go.
+    public func delete(rows: [EditRow], in shape: TableShape, confirmed: Int) {
+        let allowed = !writesAreImmediate || confirmed >= Self.confirmationsToRemove
+        let rows = rows.filter { if case .draft = $0 { true } else { allowed } }
         change(shape) { $0.delete(rows: rows, in: shape) }
-        for case .existing(let cells) in rows { enqueue(cells, shape) }
+        for case .existing(let cells) in rows { enqueue(cells, shape, removes: true) }
+    }
+
+    private static let confirmationsToRemove = 2
+
+    /// How many confirmations writing the table's pending changes takes. Asking to write them is the first.
+    public func confirmationsToApply(_ shape: TableShape) -> Int {
+        let removes = buffer(for: shape).changes.contains { if case .delete = $0 { true } else { false } }
+        return removes ? Self.confirmationsToRemove : max(levels().changes.rawValue, 1)
     }
 
     public func addRow(in shape: TableShape) {
@@ -433,9 +445,9 @@ public final class TabSession {
         queue.removeAll { id($0.shape) == id(shape) }
     }
 
-    private func enqueue(_ cells: [Cell], _ shape: TableShape) {
+    private func enqueue(_ cells: [Cell], _ shape: TableShape, removes: Bool) {
         guard writesAreImmediate, let key = shape.identity(of: cells) else { return }
-        queue.append((shape, key))
+        queue.append((shape, key, removes))
     }
 
     /// Writes queued rows one at a time. A failure stops and leaves them pending; nothing is retried.
@@ -443,8 +455,10 @@ public final class TabSession {
         guard !isApplying else { return }
         var written: TableShape?
         while !queue.isEmpty {
-            let (shape, key) = queue.removeFirst()
+            let (shape, key, removes) = queue.removeFirst()
             guard let change = buffer(for: shape).change(for: key) else { continue }
+            // A row marked earlier waits for its own confirmations.
+            if case .delete = change, !removes { continue }
             guard await write([change], shape) else {
                 queue = []
                 break
@@ -454,11 +468,11 @@ public final class TabSession {
         if let written { await reloadAfterWrite(written) }
     }
 
-    /// Writes all of a table's pending changes in one transaction.
+    /// Writes all of a table's pending changes in one transaction, once confirmed enough times.
     @discardableResult
-    public func apply(_ shape: TableShape) async -> Bool {
+    public func apply(_ shape: TableShape, confirmed: Int) async -> Bool {
         let changes = buffer(for: shape).changes
-        guard !isApplying, !changes.isEmpty, await write(changes, shape) else { return false }
+        guard confirmed >= confirmationsToApply(shape), !isApplying, !changes.isEmpty, await write(changes, shape) else { return false }
         await reloadAfterWrite(shape)
         return true
     }

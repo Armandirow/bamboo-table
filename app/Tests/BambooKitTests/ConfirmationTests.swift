@@ -138,3 +138,80 @@ private func sent(_ fake: FakeMaria) -> [String] {
     await session.confirm()
     #expect(sent(fake).count == 1)
 }
+
+// MARK: Rows in the grid
+
+private let people = TableShape(database: "shop", table: "people", columns: ["id", "name"], key: [0], editable: [true, true])
+private let one = EditRow.existing([.text(value: "1", truncated: false), .text(value: "one", truncated: false)])
+
+private func written(_ fake: FakeMaria) -> [[RowChange]] { fake.log.withLock { $0.applied } }
+
+@Test @MainActor func oneRowIsNotDeletedWithoutTwoConfirmations() async {
+    let fake = FakeMaria()
+    let session = await connectedSession(fake, levels: quiet)
+    await session.select(table: "people")
+    session.delete(rows: [one], in: people, confirmed: 1)
+    await session.flush()
+    #expect(written(fake).isEmpty && session.pendingCount == 0)
+    session.delete(rows: [one], in: people, confirmed: 2)
+    await session.flush()
+    #expect(written(fake).map(\.count) == [1] && session.pendingCount == 0)
+}
+
+@Test @MainActor func applyingDeletesTakesTwo() async {
+    let fake = FakeMaria()
+    let session = await connectedSession(fake, confirms: true)
+    await session.select(table: "people")
+    // Nothing is sent yet, so marking the row asks nothing.
+    session.delete(rows: [one], in: people, confirmed: 0)
+    #expect(session.pendingCount == 1 && session.confirmationsToApply(people) == 2)
+    #expect(await session.apply(people, confirmed: 1) == false)
+    #expect(written(fake).isEmpty && session.pendingCount == 1)
+    #expect(await session.apply(people, confirmed: 2))
+    #expect(written(fake).count == 1)
+}
+
+@Test @MainActor func aFailedDeleteStillTakesTwo() async {
+    let fake = FakeMaria()
+    let session = await connectedSession(fake, levels: quiet)
+    await session.select(table: "people")
+    fake.failure.withLock { $0 = .Conflict(message: "changed") }
+    session.delete(rows: [one], in: people, confirmed: 2)
+    await session.flush()
+    fake.failure.withLock { $0 = nil }
+    #expect(session.pendingCount == 1)
+    #expect(await session.apply(people, confirmed: 1) == false)
+    #expect(written(fake).isEmpty)
+}
+
+/// Rows marked while changes were reviewed, on a group then set to write at once.
+@Test @MainActor func aMarkedRowIsNotSweptAlongWithAnEdit() async {
+    let fake = FakeMaria()
+    var levels = ConfirmationLevels(reads: .none, changes: .once)
+    let session = TabSession(config: testConfig, connector: fake.connector, levels: { levels })
+    await session.connect()
+    await session.select(table: "people")
+    session.delete(rows: [one], in: people, confirmed: 0)
+    levels = quiet
+    session.set(row: one, column: 1, value: "x", in: people)
+    session.delete(rows: [one], in: people, confirmed: 1)
+    await session.flush()
+    #expect(written(fake).allSatisfy { $0.allSatisfy { if case .delete = $0 { false } else { true } } })
+}
+
+@Test @MainActor func plainEditsTakeTheLevel() async {
+    for (level, needed) in [(Confirmations.none, 1), (.once, 1), (.twice, 2)] {
+        let session = await connectedSession(FakeMaria(), levels: ConfirmationLevels(reads: .none, changes: level))
+        session.addRow(in: people)
+        #expect(session.confirmationsToApply(people) == needed)
+        #expect(await session.apply(people, confirmed: needed - 1) == false)
+    }
+}
+
+@Test @MainActor func aNewRowIsTakenBackWithoutAsking() async {
+    let session = await connectedSession(FakeMaria(), levels: quiet)
+    session.addRow(in: people)
+    let draft = session.buffer(for: people).drafts[0].id
+    session.delete(rows: [.draft(draft)], in: people, confirmed: 0)
+    #expect(session.pendingCount == 0)
+}

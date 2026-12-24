@@ -35,14 +35,14 @@ import Testing
     #expect(session.applyFailure?.isConflict == true && session.pendingCount == 1)
     await session.refreshAfterConflict(shape)
     #expect(rows[1][2] == .text(value: "theirs", truncated: false))
-    #expect(await session.apply(shape))
+    #expect(await session.apply(shape, confirmed: 2))
     #expect(rows[1][2] == .text(value: "mine", truncated: false))
 
-    session.delete(rows: [.existing(rows[0])], in: shape)
+    session.delete(rows: [.existing(rows[0])], in: shape, confirmed: 2)
     await session.flush()
     session.addRow(in: shape)
     session.set(row: .draft(session.buffer(for: shape).drafts[0].id), column: 0, value: "3", in: shape)
-    #expect(await session.apply(shape))
+    #expect(await session.apply(shape, confirmed: 2))
     #expect(rows.map { $0[0] } == [.text(value: "2", truncated: false), .text(value: "3", truncated: false)])
 
     await session.close()

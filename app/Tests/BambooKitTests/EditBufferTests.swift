@@ -101,18 +101,18 @@ private func buffer() -> EditBuffer { EditBuffer(database: "shop", table: "peopl
     session.set(row: .draft(draft), column: 1, value: "new", in: shape)
     await session.flush()
     #expect(fake.log.withLock { $0.applied.isEmpty })
-    #expect(await session.apply(shape))
+    #expect(await session.apply(shape, confirmed: 2))
     #expect(fake.log.withLock { $0.applied.count } == 1)
 }
 
 @Test @MainActor func confirmModeHoldsUntilApply() async {
     let (fake, session) = await editing(confirms: true)
     session.set(row: one, column: 1, value: "x", in: shape)
-    session.delete(rows: [two], in: shape)
+    session.delete(rows: [two], in: shape, confirmed: 2)
     await session.flush()
     #expect(fake.log.withLock { $0.applied.isEmpty })
     #expect(session.pendingCount == 2)
-    #expect(await session.apply(shape))
+    #expect(await session.apply(shape, confirmed: 2))
     #expect(fake.log.withLock { $0.applied.map(\.count) } == [2])
     #expect(session.pendingCount == 0)
 }

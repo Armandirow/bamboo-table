@@ -119,7 +119,7 @@ private func runs(_ fake: FakeMaria) -> [String] {
     let shape = TableShape(database: "shop", table: "people", columns: ["id", "name"], key: [0], editable: [true, true])
     session.addRow(in: shape)
     fake.failure.withLock { $0 = .ConnectionLost(message: "gone") }
-    #expect(await session.apply(shape) == false)
+    #expect(await session.apply(shape, confirmed: 2) == false)
     fake.failure.withLock { $0 = nil }
     await session.reconnect()
     #expect(session.pendingCount == 1)

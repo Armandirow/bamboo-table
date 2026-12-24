@@ -15,7 +15,8 @@ struct EditableGrid: View {
     @Binding var applies: Bool
     @State private var reviewing = false
     @Environment(\.theme) private var theme
-    @State private var rowsToDelete: [EditRow]?
+    /// Rows about to be deleted at once, and how many times that was confirmed.
+    @State private var deleting: (rows: [EditRow], confirmed: Int)?
 
     var body: some View {
         let shape = TableShape(result)
@@ -42,8 +43,8 @@ struct EditableGrid: View {
             guard applies else { return }
             applies = false
             guard let shape, !session.buffer(for: shape).isEmpty else { return }
-            if session.writesAreImmediate {
-                Task { await session.apply(shape) }
+            if session.writesAreImmediate, session.confirmationsToApply(shape) == 1 {
+                Task { await session.apply(shape, confirmed: 1) }
             } else {
                 reviewing = true
             }
@@ -51,14 +52,30 @@ struct EditableGrid: View {
         .sheet(isPresented: $reviewing) {
             if let shape { ReviewSheet(session: session, shape: shape) }
         }
-        .alert("Delete \(rowsToDelete?.count ?? 0) rows?", isPresented: Binding(get: { rowsToDelete != nil },
-                                                                              set: { _ in })) {
-            Button("Delete", role: .destructive) {
-                if let shape, let rows = rowsToDelete { delete(rows, shape) }
-                rowsToDelete = nil
+        .sheet(isPresented: Binding(get: { deleting != nil }, set: { _ in })) {
+            if let shape, let deleting {
+                let count = "\(deleting.rows.count) row\(deleting.rows.count == 1 ? "" : "s")"
+                let isLast = deleting.confirmed > 0
+                ConfirmSheet(title: isLast ? "Really delete \(count) from \(shape.database).\(shape.table)?" : "Delete \(count)?",
+                             sql: deleteSQL(deleting.rows, shape), note: "This cannot be undone.", action: "Delete",
+                             isLast: isLast, confirm: { _ in confirmDelete(shape) }, cancel: { self.deleting = nil })
+                    .id(deleting.confirmed)
             }
-            Button("Cancel", role: .cancel) { rowsToDelete = nil }
         }
+    }
+
+    private func deleteSQL(_ rows: [EditRow], _ shape: TableShape) -> String {
+        var buffer = EditBuffer(database: shape.database, table: shape.table)
+        buffer.delete(rows: rows, in: shape)
+        return previewSql(changes: buffer.changes).joined(separator: "\n")
+    }
+
+    private func confirmDelete(_ shape: TableShape) {
+        guard var asked = deleting else { return }
+        asked.confirmed += 1
+        guard asked.confirmed == 2 else { return deleting = asked }
+        deleting = nil
+        delete(asked.rows, shape, confirmed: 2)
     }
 
     private func editing(_ shape: TableShape) -> GridEditing {
@@ -68,12 +85,15 @@ struct EditableGrid: View {
                         Task { await session.flush() }
                     },
                     delete: { rows in
-                        if rows.count > 1 { rowsToDelete = rows } else { delete(rows, shape) }
+                        let written = rows.filter { if case .existing = $0 { true } else { false } }
+                        // Rows that wait for review, or were never written, are only marked.
+                        delete(rows, shape, confirmed: 0)
+                        if session.writesAreImmediate, !written.isEmpty { deleting = (written, 0) }
                     })
     }
 
-    private func delete(_ rows: [EditRow], _ shape: TableShape) {
-        session.delete(rows: rows, in: shape)
+    private func delete(_ rows: [EditRow], _ shape: TableShape, confirmed: Int) {
+        session.delete(rows: rows, in: shape, confirmed: confirmed)
         Task { await session.flush() }
     }
 
@@ -85,7 +105,7 @@ struct EditableGrid: View {
             if session.isApplying { ProgressView().controlSize(.small) }
             Spacer()
             Button("Discard") { session.discard(shape) }.buttonStyle(.bambooPlain)
-            Button(session.writesAreImmediate ? "Apply  ⌘↩" : "Review  ⌘↩") {
+            Button(session.writesAreImmediate && session.confirmationsToApply(shape) == 1 ? "Apply  ⌘↩" : "Review  ⌘↩") {
                 // Ends any cell editing first, so its value is included.
                 NSApp.keyWindow?.makeFirstResponder(nil)
                 applies = true

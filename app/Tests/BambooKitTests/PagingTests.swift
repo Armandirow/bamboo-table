@@ -59,7 +59,7 @@ private func offsets(_ fake: FakeMaria) -> [Int] { fake.log.withLock { $0.browse
     let (fake, session) = await paged()
     await session.goToLastPage()
     let shape = TableShape(database: "shop", table: "people", columns: ["id", "name"], key: [0], editable: [true, true])
-    session.delete(rows: [.existing(row)], in: shape)
+    session.delete(rows: [.existing(row)], in: shape, confirmed: 2)
     await session.flush()
     #expect(session.page == 2 && offsets(fake).last == 1000)
     #expect(session.exactRows == nil)
@@ -70,7 +70,7 @@ private func offsets(_ fake: FakeMaria) -> [Int] { fake.log.withLock { $0.browse
     await session.go(toPage: 2)
     let shape = TableShape(database: "shop", table: "people", columns: ["id", "name"], key: [0], editable: [true, true])
     fake.tableSize.withLock { $0 = 1000 }
-    session.delete(rows: [.existing(row)], in: shape)
+    session.delete(rows: [.existing(row)], in: shape, confirmed: 2)
     await session.flush()
     #expect(session.page == 1 && session.content?.rows.count == 500)
 }
