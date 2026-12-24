@@ -13,6 +13,17 @@ public struct TableID: Hashable, Sendable {
 }
 
 /// What the column beside the views lists.
+/// The first rows found through a link.
+public struct Peek: Sendable {
+    public let columns: [ResultColumn]
+    public let rows: [[Cell]]
+    public let hasMore: Bool
+}
+
+struct PeekProblem: LocalizedError {
+    let errorDescription: String?
+}
+
 /// A table that holds a column linking to another one.
 public struct Backlink: Hashable, Sendable {
     public let table: String
@@ -71,7 +82,19 @@ public final class TabSession {
     public var insertion: String?
     public var filter = ""
     public private(set) var sort: Sort?
-    private var trail: [Place] = []
+    private var behind: [Place] = []
+    private var ahead: [Place] = []
+    /// Set while a place come back to is loading.
+    @ObservationIgnored private var goingTo: Place?
+    // Bumped when what is wanted changes, so that a slower move gives way.
+    @ObservationIgnored private var moves = 0
+    /// The links opened in the row panel, which stay open from row to row.
+    public var openLinks: Set<String> = []
+    /// Bumped each time rows are read again, for what is shown beside them.
+    public private(set) var loads = 0
+    @ObservationIgnored private var peeking: Task<Void, Never>?
+    /// The types of columns found to be indexed, by database, table and column.
+    @ObservationIgnored private var peekable: [String: String] = [:]
     public private(set) var queryResult: QueryResult?
     public private(set) var running: RunningQuery?
     public var isRunning: Bool { running != nil }
@@ -144,6 +167,7 @@ public final class TabSession {
         errorMessage = nil
         await dropService()
         serverDatabase = nil
+        peekable = [:]
         do {
             let service = try await connector(config)
             guard !closed else { return await service.close() }
@@ -257,7 +281,7 @@ public final class TabSession {
 
     public func select(database: String) async {
         guard database != self.database else { return }
-        trail = []
+        leave()
         await change(database: database)
     }
 
@@ -275,10 +299,10 @@ public final class TabSession {
 
     public func select(table: String) async {
         if table != self.table {
+            leave()
             sort = nil
             filter = ""
         }
-        trail = []
         await open(table: table, page: 0)
     }
 
@@ -296,9 +320,9 @@ public final class TabSession {
         if current == generation { await loadPage(page) }
     }
 
-    // MARK: Links
+    // MARK: Going back and forward
 
-    /// What was on screen before following a link.
+    /// What was on screen at one time.
     private struct Place {
         let database: String?
         let table: String?
@@ -308,29 +332,110 @@ public final class TabSession {
         let mode: ViewMode
     }
 
-    public var canGoBack: Bool { !trail.isEmpty }
+    private static let placesKept = 50
 
-    /// Shows the rows of a table that hold a value, keeping the way back.
+    public var canGoBack: Bool { !behind.isEmpty }
+    public var canGoForward: Bool { !ahead.isEmpty }
+
+    /// What is on screen, or about to be. Nil without a table, which is nothing to come back to.
+    private var here: Place? {
+        if let goingTo { return goingTo }
+        return table == nil ? nil
+            : Place(database: database, table: table, filter: filter, sort: sort, page: page, mode: mode)
+    }
+
+    /// Leaves for somewhere new, so there is no way forward any more.
+    private func leave() {
+        if let here { behind = (behind + [here]).suffix(Self.placesKept) }
+        ahead = []
+        moves += 1
+        goingTo = nil
+    }
+
+    /// Shows the rows of a table that hold a value.
     public func follow(database: String?, table: String, column: String, value: String) async {
-        let place = Place(database: self.database, table: self.table, filter: filter, sort: sort, page: page, mode: mode)
-        let wanted = database ?? self.database
-        await show(Place(database: wanted, table: table, filter: rowFilter(column: column, value: value), sort: nil,
-                         page: 0, mode: .content))
-        // Another choice was made meanwhile, or the connection was lost.
-        guard self.table == table, self.database == wanted, state == .ready else { return }
-        trail.append(place)
+        leave()
+        await show(Place(database: database ?? self.database, table: table, filter: rowFilter(column: column, value: value),
+                         sort: nil, page: 0, mode: .content))
     }
 
     public func goBack() async {
-        guard let place = trail.popLast() else { return }
+        guard let place = behind.popLast() else { return }
+        if let here { ahead.append(here) }
+        await show(place)
+    }
+
+    public func goForward() async {
+        guard let place = ahead.popLast() else { return }
+        if let here { behind.append(here) }
         await show(place)
     }
 
     private func show(_ place: Place) async {
+        moves += 1
+        let move = moves
+        goingTo = place
         if let database = place.database { await change(database: database) }
-        // A new or renamed table may be missing from the list, so the server is the one to say.
+        // Gone somewhere else meanwhile.
+        guard move == moves else { return }
         (sort, filter, mode) = (place.sort, place.filter, place.mode)
+        // A new or renamed table may be missing from the list, so the server is the one to say.
         if let table = place.table { await open(table: table, page: place.page) }
+        if move == moves { goingTo = nil }
+    }
+
+    // MARK: Links
+
+    static let peekSeconds = 10
+
+    /// The first rows holding a value, to show beside the row that links to them.
+    /// It changes nothing on screen, and refuses what would make the server read a whole table.
+    public func peek(database: String?, table: String, column: String, value: String, limit: Int) async throws -> Peek {
+        // One at a time: rows passed by quickly are given up here, before anything is sent.
+        while let peeking { await peeking.value }
+        try Task.checkCancellation()
+        // Apart from the caller's task, as a request under way has to end for the connection to stay usable.
+        let work = Task { try await read(database: database, table: table, column: column, value: value, limit: limit) }
+        peeking = Task { _ = await work.result }
+        defer { peeking = nil }
+        return try await work.value
+    }
+
+    private func read(database: String?, table: String, column: String, value: String, limit: Int) async throws -> Peek {
+        idle.begin()
+        defer { idle.end() }
+        guard let database = database ?? self.database, let service = await awake() else {
+            throw PeekProblem(errorDescription: "Not connected.")
+        }
+        do {
+            let place = "\(database).\(table).\(column)"
+            if peekable[place] == nil {
+                let its = "TABLE_SCHEMA = \(mariaText(database)) AND TABLE_NAME = \(mariaText(table)) AND COLUMN_NAME = \(mariaText(column))"
+                let found = try await service.run("""
+                    SELECT DATA_TYPE, (SELECT COUNT(*) FROM information_schema.STATISTICS WHERE \(its) AND SEQ_IN_INDEX = 1) \
+                    FROM information_schema.COLUMNS WHERE \(its)
+                    """, access: .readOnly)
+                guard let row = found.rows.first, row.count == 2, case .text(let type, _) = row[0],
+                      case .text(let indexes, _) = row[1] else {
+                    throw PeekProblem(errorDescription: "There is no \(table).\(column) in \(database).")
+                }
+                guard indexes != "0" else {
+                    throw PeekProblem(errorDescription: "Not loaded: no index starts with \(column), so the whole table would be read.")
+                }
+                peekable[place] = type.lowercased()
+            }
+            guard let type = peekable[place], TraceSession.canHold(value, mariaType: type) else {
+                return Peek(columns: [], rows: [], hasMore: false)
+            }
+            let answer = try await service.run("""
+                SET STATEMENT max_statement_time = \(Self.peekSeconds) FOR SELECT * FROM \
+                \(mariaName(database)).\(mariaName(table)) WHERE \(rowFilter(column: column, value: value)) LIMIT \(limit + 1)
+                """, access: .readOnly)
+            return Peek(columns: answer.columns, rows: Array(answer.rows.prefix(limit)), hasMore: answer.rows.count > limit)
+        } catch {
+            if case CoreError.ConnectionLost = error { await fail(error) }
+            throw error
+        }
     }
 
     /// Every table of this database with a column that links to `table`.
@@ -431,6 +536,7 @@ public final class TabSession {
             guard current == generation else { return }
             content = result
             page = number
+            loads += 1
             appliedFilter = filter
         }
         if current == generation { isLoading = false }

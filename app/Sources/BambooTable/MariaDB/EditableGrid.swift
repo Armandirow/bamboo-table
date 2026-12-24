@@ -33,6 +33,7 @@ struct EditableGrid: View {
                              context.hints.names(column: $0.source?.column ?? $0.name, table: $0.source?.table)
                          })
             }
+            .environment(\.linkSession, session)
             if let failure = session.applyFailure {
                 HStack {
                     ErrorStrip(text: failure.message) { session.applyFailure = nil }

@@ -1,9 +1,11 @@
+import AppKit
 import BambooKit
 import SwiftUI
 
 struct MariaTabView: View {
     @Bindable var session: TabSession
     let tabID: UUID
+    @State private var arrows: Any?
 
     var body: some View {
         switch session.state {
@@ -26,12 +28,19 @@ struct MariaTabView: View {
     private var detail: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                if session.canGoBack {
+                if session.canGoBack || session.canGoForward {
                     Button { Task { await session.goBack() } } label: { Image(systemName: "chevron.left") }
                         .buttonStyle(.bambooIcon)
                         .keyboardShortcut("[")
-                        .help("Back to where the link was (⌘[)")
+                        .disabled(!session.canGoBack)
+                        .help("Back (⌘←)")
                         .accessibilityLabel("Back")
+                    Button { Task { await session.goForward() } } label: { Image(systemName: "chevron.right") }
+                        .buttonStyle(.bambooIcon)
+                        .keyboardShortcut("]")
+                        .disabled(!session.canGoForward)
+                        .help("Forward (⌘→)")
+                        .accessibilityLabel("Forward")
                 }
                 BambooSegmented(label: "View", selection: $session.mode,
                                 segments: [("Structure", .structure), ("Content", .content), ("Query", .query)])
@@ -56,6 +65,36 @@ struct MariaTabView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(8)
+        .onAppear(perform: watchArrows)
+        .onDisappear {
+            if let arrows { NSEvent.removeMonitor(arrows) }
+            arrows = nil
+        }
+    }
+
+    /// Not a keyboard shortcut, which would take ⌘← and ⌘→ from text being typed.
+    private func watchArrows() {
+        guard arrows == nil else { return }
+        arrows = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [session] event in
+            guard event.window?.identifier?.rawValue.hasPrefix("main") == true,
+                  let step = navigationStep(event, typingIn: event.window?.firstResponder),
+                  step == .back ? session.canGoBack : session.canGoForward else { return event }
+            Task { if step == .back { await session.goBack() } else { await session.goForward() } }
+            return nil
+        }
+    }
+}
+
+enum NavigationStep { case back, forward }
+
+/// What ⌘← and ⌘→ ask for. Nil while text is being typed, where they move the cursor.
+@MainActor func navigationStep(_ event: NSEvent, typingIn responder: NSResponder?) -> NavigationStep? {
+    guard event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+          !(responder is NSText) else { return nil }
+    return switch event.keyCode {
+    case 123: .back
+    case 124: .forward
+    default: nil
     }
 }
 

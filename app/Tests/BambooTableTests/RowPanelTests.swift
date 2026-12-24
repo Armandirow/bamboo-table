@@ -129,6 +129,79 @@ private struct FailingRedis: RedisService {
     }
 }
 
+private struct UsersMaria: MariaService {
+    private func result(_ columns: [String], _ rows: [[String]], _ table: String) -> QueryResult {
+        QueryResult(columns: columns.map { name in
+            ResultColumn(name: name, typeName: "long", source: ColumnSource(database: "shop", table: table, alias: table, column: name))
+        }, rows: rows.map { $0.map(cell) }, capped: false, affectedRows: 0, elapsedMs: 0, target: .readOnly(reason: "test"))
+    }
+    func databases() async throws -> [String] { ["shop"] }
+    func tables(_ database: String) async throws -> [TableInfo] {
+        ["mails", "Auth_users"].map { TableInfo(name: $0, kind: .table, engine: "InnoDB", approxRows: 1) }
+    }
+    func structure(database: String, table: String) async throws -> TableStructure { TableStructure(columns: [], indexes: []) }
+    func columns(_ database: String) async throws -> [TableColumns] { [TableColumns(table: "mails", columns: names)] }
+    func run(_ sql: String, access: Access) async throws -> QueryResult {
+        sql.contains("information_schema") ? result(["a", "b"], [["int", "1"]], "")
+            : result(["id", "email", "city", "job", "phone", "extra"], [["48213", "ana@example.com", "Lyon", "chef", "06", "x"]], "Auth_users")
+    }
+    func browse(database: String, table: String, filter: String?, sort: Sort?, offset: Int) async throws -> QueryResult {
+        result(names, [["81", "48213", "2", "1766570400", "{}"]], "mails")
+    }
+    func count(database: String, table: String, filter: String?) async throws -> UInt64 { 1 }
+    func holdsTransaction() async throws -> Bool { false }
+    func cancel() async throws {}
+    func apply(_ changes: [RowChange]) async throws {}
+    func close() async {}
+}
+
+/// A link opened in the panel shows the row it leads to, without leaving the table.
+@Test @MainActor func aLinkOpensInsideThePanel() async throws {
+    let config = MariaConfig(host: "h", port: 1, user: "u", password: nil, database: "shop", tls: false, tunnel: nil)
+    let session = TabSession(config: config, connector: { _ in UsersMaria() }, levels: { .careful })
+    await session.connect()
+    await session.select(table: "mails")
+    let content = try #require(session.content)
+    let fields = rowFields(columns: content.columns, cells: content.rows[0], hints: hints)
+    session.openLinks = ["/userId/Auth_users"]
+    let theme = Theme(dark: true, accentHex: nil)
+    let host = NSHostingView(rootView: RowPanel(fields: fields, follow: { _, _ in }, close: {})
+        .frame(width: 290, height: 560).background(Color(theme.background))
+        .environment(\.linkSession, session).environment(\.rowContext, RowContext(hints: hints)).environment(\.theme, theme)
+        .foregroundStyle(Color(theme.text), Color(theme.dim)).environment(\.colorScheme, .dark))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 290, height: 560), styleMask: [.titled],
+                          backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    var text = ""
+    for _ in 0..<20 where !text.contains("ana@example") {
+        try await Task.sleep(for: .milliseconds(150))
+        host.layoutSubtreeIfNeeded()
+        text = try drawnText(in: host).joined(separator: "\n")
+    }
+    if let folder = ProcessInfo.processInfo.environment["BAMBOO_PICTURES"] {
+        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        try bitmap.representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: "peek.png"))
+    }
+    for expected in ["ana@example", "All 6 fields", "Open"] { #expect(text.contains(expected), "\(expected) in:\n\(text)") }
+    #expect(session.table == "mails")
+}
+
+@Test @MainActor func commandArrowsLeaveTypingAlone() throws {
+    func press(_ code: UInt16, _ flags: NSEvent.ModifierFlags) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags.union([.numericPad, .function]),
+                                      timestamp: 0, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                                      isARepeat: false, keyCode: code))
+    }
+    let grid = NSTableView()
+    #expect(try navigationStep(press(123, .command), typingIn: grid) == .back)
+    #expect(try navigationStep(press(124, .command), typingIn: nil) == .forward)
+    #expect(try navigationStep(press(123, .command), typingIn: NSTextView()) == nil)
+    #expect(try navigationStep(press(123, []), typingIn: grid) == nil)
+    #expect(try navigationStep(press(123, [.command, .shift]), typingIn: grid) == nil)
+}
+
 /// The whole window, with a tab whose server is away: everything the new screens take from it is there.
 @Test @MainActor func theWindowDrawsWithATab() throws {
     let model = emptyModel()

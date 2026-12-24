@@ -13,6 +13,10 @@ struct RowContext {
 
 extension EnvironmentValues {
     @Entry var rowContext = RowContext()
+    /// Reads linked rows into the panel. Nil where links only open elsewhere.
+    @Entry var linkSession: TabSession?
+    /// The links opened on the way to a row inside the panel.
+    @Entry var linkPath = ""
 }
 
 let showsRowKey = "showsRowDetails"
@@ -51,7 +55,6 @@ struct RowPanel: View {
             HStack {
                 Text("Row").fontWeight(.semibold)
                 Spacer()
-                linkedFrom
                 Button(action: close) { Image(systemName: "xmark") }
                     .buttonStyle(.plain)
                     .help("Hide row details (⇧⌘I shows them again)")
@@ -59,6 +62,7 @@ struct RowPanel: View {
             }
             ScrollView {
                 RowFieldList(fields: fields, follow: follow)
+                linkedFrom
             }
         }
         .padding(.horizontal, 10)
@@ -71,12 +75,133 @@ struct RowPanel: View {
             fields.first { $0.column.lowercased() == link.key.lowercased() }?.text.map { (link: link, value: $0) }
         }
         if !known.isEmpty {
-            Menu("Linked from") {
+            LazyVStack(alignment: .leading, spacing: 6) {
+                Text("Linked from").font(.caption.bold()).foregroundStyle(.secondary)
                 ForEach(known, id: \.link) { entry in
-                    Button("\(entry.link.table)  ·  \(entry.link.column)") { openBacklink(entry.link, entry.value) }
+                    LinkPreview(title: "\(entry.link.table) · \(entry.link.column)", database: fields.first?.database,
+                                table: entry.link.table, column: entry.link.column, value: entry.value, limit: 5,
+                                follow: follow) { openBacklink(entry.link, entry.value) }
                 }
             }
-            .fixedSize()
+            .padding(.bottom, 8)
+        }
+    }
+}
+
+/// A link that opens in place: the rows it leads to, read only once it is opened.
+struct LinkPreview: View {
+    let title: String
+    let database: String?
+    let table: String
+    let column: String
+    let value: String
+    let limit: Int
+    var follow: (@MainActor (RowField, ColumnLink) -> Void)?
+    /// Shows the rows in the grid.
+    let open: @MainActor () -> Void
+    @Environment(\.linkSession) private var session
+    @Environment(\.linkPath) private var path
+    @Environment(\.rowContext) private var context
+    @Environment(\.theme) private var theme
+    @State private var answer: (wanted: Wanted, result: Result<Peek, any Error>)?
+    @State private var showsAll = false
+    private static let fieldsShown = 4
+
+    private struct Wanted: Equatable {
+        let database: String?
+        let place: String
+        let value: String
+        let loads: Int
+    }
+
+    private var key: String { "\(path)/\(title)" }
+    private var isOpen: Bool { session?.openLinks.contains(key) == true }
+    private var wanted: Wanted? {
+        isOpen ? Wanted(database: database, place: "\(table).\(column)", value: value, loads: session?.loads ?? 0) : nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                if let session {
+                    Button {
+                        if isOpen { session.openLinks.remove(key) } else { session.openLinks.insert(key) }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: isOpen ? "chevron.down" : "chevron.right").font(.caption.bold()).frame(width: 10)
+                            Text(title).lineLimit(1).truncationMode(.middle)
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isOpen ? "Hide \(title)" : "Show \(title)")
+                    Spacer(minLength: 4)
+                    Button("Open →", action: open).buttonStyle(.plain).font(.callout).fixedSize()
+                } else {
+                    Button("→ \(title)", action: open).buttonStyle(.plain)
+                }
+            }
+            .foregroundStyle(Color(theme.accent))
+            .help("The rows of \(table) where \(column) is \(value.prefix(80))")
+            if isOpen {
+                found
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(Color(theme.accent, 0.06), in: .rect(cornerRadius: 6))
+                    .environment(\.linkPath, key)
+            }
+        }
+        .task(id: wanted) { await load() }
+    }
+
+    private func load() async {
+        guard let wanted, let session, answer?.wanted != wanted else { return }
+        // Rows passed by with the arrow keys are not worth a request.
+        try? await Task.sleep(for: .milliseconds(250))
+        guard !Task.isCancelled else { return }
+        let result: Result<Peek, any Error>
+        do {
+            result = .success(try await session.peek(database: database, table: table, column: column, value: value, limit: limit))
+        } catch {
+            result = .failure(error)
+        }
+        if !Task.isCancelled { answer = (wanted, result) }
+    }
+
+    @ViewBuilder private var found: some View {
+        // Another row's answer would pass for this one's.
+        if let answer, answer.wanted == wanted {
+            switch answer.result {
+            case .failure(let error):
+                Text(message(of: error)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+            case .success(let peek) where peek.rows.isEmpty:
+                Text("No row").font(.callout).foregroundStyle(.secondary)
+            case .success(let peek):
+                rows(peek)
+            }
+        } else {
+            ProgressView().controlSize(.small)
+        }
+    }
+
+    private func rows(_ peek: Peek) -> some View {
+        let all = peek.rows.map { rowFields(columns: peek.columns, cells: $0, table: table, hints: context.hints) }
+        let short = all.map { fields in Array(fields.filter { $0.text?.isEmpty == false }.prefix(Self.fieldsShown)) }
+        let hidden = zip(all, short).contains { $0.count > $1.count }
+        return VStack(alignment: .leading, spacing: 8) {
+            ForEach(all.indices, id: \.self) { index in
+                if index > 0 { BambooRule() }
+                RowFieldList(fields: showsAll ? all[index] : short[index], follow: follow)
+            }
+            HStack {
+                if hidden {
+                    Button(showsAll ? "Fewer fields" : "All \(peek.columns.count) fields") { showsAll.toggle() }
+                        .buttonStyle(.plain).foregroundStyle(Color(theme.accent))
+                }
+                Spacer()
+                if peek.hasMore { Text("First \(peek.rows.count) rows").foregroundStyle(.secondary) }
+            }
+            .font(.callout)
         }
     }
 }
@@ -87,6 +212,7 @@ struct RowFieldList: View {
     var follow: (@MainActor (RowField, ColumnLink) -> Void)?
     @Environment(\.theme) private var theme
     @Environment(\.rowContext) private var context
+    @Environment(\.linkPath) private var path
     /// More would make the window slow; Copy gives all of it.
     private static let shown = 5_000
 
@@ -143,18 +269,16 @@ struct RowFieldList: View {
     }
 
     @ViewBuilder private func linkButton(_ field: RowField, _ link: ColumnLink, _ value: String) -> some View {
-        let open: (@MainActor () -> Void)? = if let id = link.connectionID {
-            { context.openRows(id, link, value) }
-        } else if let follow {
-            { follow(field, link) }
-        } else {
-            nil
-        }
-        if let open {
-            Button("→ \(link.table)", action: open)
+        if let id = link.connectionID {
+            Button("→ \(link.table)") { context.openRows(id, link, value) }
                 .buttonStyle(.plain)
                 .foregroundStyle(Color(theme.accent))
                 .help("Show the rows of \(link.table) where \(link.key) is \(value.prefix(80))")
+        } else if let follow {
+            LinkPreview(title: link.table, database: field.database, table: link.table, column: link.key, value: value,
+                        limit: 1, follow: follow) { follow(field, link) }
+                // Two columns can lead to the same table.
+                .environment(\.linkPath, "\(path)/\(field.column)")
         }
     }
 }

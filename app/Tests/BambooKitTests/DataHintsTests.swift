@@ -180,7 +180,95 @@ private func column(_ name: String, table: String? = nil) -> ResultColumn {
     #expect(session.sort?.column == "name")
     await session.follow(database: nil, table: "orders", column: "a", value: "1")
     await session.select(table: "people")
-    #expect(!session.canGoBack && session.filter.isEmpty)
+    #expect(session.canGoBack && !session.canGoForward && session.filter.isEmpty)
+}
+
+@Test @MainActor func backAndForwardGoThroughEveryTableVisited() async {
+    let session = await connectedSession(FakeMaria())
+    for table in ["a", "b", "c"] { await session.select(table: table) }
+    await session.goBack()
+    await session.goBack()
+    #expect(session.table == "a" && !session.canGoBack && session.canGoForward)
+    await session.goForward()
+    #expect(session.table == "b" && session.canGoBack && session.canGoForward)
+    await session.select(table: "b")
+    #expect(session.canGoForward)
+    await session.select(table: "d")
+    #expect(!session.canGoForward)
+    // Pressed twice before the first has loaded.
+    async let one: Void = session.goBack()
+    async let two: Void = session.goBack()
+    _ = await (one, two)
+    #expect(session.table == "a" && session.content != nil)
+    await session.goForward()
+    await session.goForward()
+    #expect(session.table == "d" && !session.canGoForward)
+}
+
+/// Peeking leaves the screen alone, asks once what a column is, and never reads a whole table.
+@Test @MainActor func aPeekReadsOnlyThroughAnIndex() async throws {
+    let fake = FakeMaria()
+    let session = await connectedSession(fake)
+    await session.select(table: "people")
+    func described(_ type: String, _ indexes: String) -> QueryResult {
+        var result = FakeMaria.people
+        result.rows = [[text(type), text(indexes)]]
+        return result
+    }
+    fake.result.withLock { $0 = described("int", "0") }
+    await #expect(throws: PeekProblem.self) {
+        try await session.peek(database: nil, table: "users", column: "id", value: "7", limit: 1)
+    }
+    fake.result.withLock { $0 = described("int", "1") }
+    fake.log.withLock { $0.runs = [] }
+    let peek = try await session.peek(database: nil, table: "users", column: "id", value: "7", limit: 1)
+    _ = try await session.peek(database: nil, table: "users", column: "id", value: "8", limit: 1)
+    let none = try await session.peek(database: nil, table: "users", column: "id", value: "x", limit: 1)
+    let runs = fake.log.withLock { $0.runs }
+    #expect(runs.count == 3 && runs.allSatisfy { $0.1 == .readOnly } && peek.rows.count == 1 && none.rows.isEmpty)
+    #expect(runs[1].0.hasSuffix("FROM `shop`.`users` WHERE `id` = '7' LIMIT 2") && runs[1].0.contains("max_statement_time = 10"))
+    #expect(session.table == "people" && session.errorMessage == nil && !session.canGoBack)
+}
+
+/// Rows passed by while an earlier one is being read ask nothing of the server.
+@Test @MainActor func aPeekNoLongerWantedIsNotSent() async throws {
+    let fake = FakeMaria()
+    let session = await connectedSession(fake)
+    let gate = Turnstile()
+    fake.log.withLock { $0.runs = [] }
+    fake.runHook.withLock { $0 = { _ in await gate.pass() } }
+    let first = Task { try await session.peek(database: nil, table: "a", column: "id", value: "1", limit: 1) }
+    await gate.reached()
+    let passed = Task { try await session.peek(database: nil, table: "b", column: "id", value: "1", limit: 1) }
+    await Task.yield()
+    passed.cancel()
+    gate.open()
+    _ = await first.result
+    await #expect(throws: CancellationError.self) { try await passed.value }
+    #expect(fake.log.withLock { $0.runs.allSatisfy { !$0.0.contains("'b'") } })
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["BAMBOO_LIVE_DB"] != nil))
+@MainActor func livePeeks() async throws {
+    let config = MariaConfig(host: "127.0.0.1", port: 33306, user: "root", password: "bamboo-test-pw",
+                             database: "bamboo_peek", tls: false, tunnel: nil)
+    let admin = try await RustMaria.connect(MariaConfig(host: "127.0.0.1", port: 33306, user: "root", password: "bamboo-test-pw",
+                                                        database: nil, tls: false, tunnel: nil))
+    for sql in ["DROP DATABASE IF EXISTS bamboo_peek", "CREATE DATABASE bamboo_peek",
+                "CREATE TABLE bamboo_peek.cvs (id INT PRIMARY KEY, userId INT, note INT, KEY (userId))",
+                "INSERT INTO bamboo_peek.cvs VALUES (1, 7, 1), (2, 7, 1), (3, 8, 1)"] {
+        _ = try await admin.run(sql, access: .readWrite)
+    }
+    let session = TabSession(config: config, connector: RustMaria.connect, levels: { .careful })
+    await session.connect()
+    let peek = try await session.peek(database: nil, table: "cvs", column: "userId", value: "7", limit: 1)
+    #expect(peek.rows.count == 1 && peek.hasMore)
+    await #expect(throws: PeekProblem.self) {
+        try await session.peek(database: nil, table: "cvs", column: "note", value: "1", limit: 1)
+    }
+    await session.close()
+    _ = try await admin.run("DROP DATABASE bamboo_peek", access: .readWrite)
+    await admin.close()
 }
 
 @Test @MainActor func tablesThatLinkHereAreListed() async {
