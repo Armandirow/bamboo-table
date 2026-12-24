@@ -213,6 +213,107 @@ pub fn classify(sql: String) -> StatementKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum SqlKind {
+    Read,
+    /// Adds or changes data or structure.
+    Change,
+    /// An `UPDATE` of every row.
+    WideUpdate,
+    /// Loses rows, columns or whole tables.
+    Removal,
+    /// Not recognised, so it could do anything.
+    Unknown,
+}
+
+/// What a statement can do, to decide how to ask about it.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SqlReview {
+    pub kind: SqlKind,
+    /// The first word, in upper case.
+    pub verb: String,
+    /// What a `DROP`, `TRUNCATE` or `ALTER` is about, without its database, when that is one plain name.
+    pub target: Option<String>,
+    /// Whether the user should type the name of what is lost.
+    pub needs_name: bool,
+}
+
+/// Like `classify`, this guards against mistakes: a procedure can still hide anything.
+#[uniffi::export]
+pub fn review_sql(sql: String) -> SqlReview {
+    let tokens = meaningful(&sql);
+    let words: Vec<String> =
+        tokens.iter().filter(|t| t.0 == TokenKind::Word).map(|t| t.1.to_ascii_uppercase()).collect();
+    let verb = words.first().cloned().unwrap_or_default();
+    let is_clear = split_statements(sql.clone()).len() == 1
+        && tokenize(&sql).iter().all(|t| t.terminated && t.kind != TokenKind::Executable);
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(&w.as_str()));
+    let kind = match verb.as_str() {
+        _ if classify(sql.clone()) == StatementKind::Read => SqlKind::Read,
+        _ if !is_clear => SqlKind::Unknown,
+        "DELETE" | "DROP" | "TRUNCATE" => SqlKind::Removal,
+        "ALTER" if has(&["DROP", "TRUNCATE", "DISCARD"]) => SqlKind::Removal,
+        "CREATE" if words.get(1).is_some_and(|w| w == "OR") => SqlKind::Removal,
+        "INSERT" | "REPLACE" | "CREATE" | "ALTER" => SqlKind::Change,
+        "UPDATE" if filters_rows(&tokens) => SqlKind::Change,
+        "UPDATE" => SqlKind::WideUpdate,
+        _ => SqlKind::Unknown,
+    };
+    let needs_name = kind == SqlKind::Removal && matches!(verb.as_str(), "DROP" | "TRUNCATE" | "ALTER");
+    let target = if needs_name { target(&tokens) } else { None };
+    SqlReview { kind, verb, target, needs_name }
+}
+
+/// Whether there is a `WHERE` of the statement's own, not of a subquery.
+fn filters_rows(tokens: &[(TokenKind, &str)]) -> bool {
+    let mut depth = 0;
+    tokens.iter().any(|(kind, text)| {
+        match *text {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            _ => {}
+        }
+        depth == 0 && *kind == TokenKind::Word && text.eq_ignore_ascii_case("WHERE")
+    })
+}
+
+/// The name after `DROP TABLE IF EXISTS` and the like, unless there are several.
+fn target(tokens: &[(TokenKind, &str)]) -> Option<String> {
+    const BEFORE: [&str; 17] = [
+        "TEMPORARY", "ONLINE", "IGNORE", "TABLE", "DATABASE", "SCHEMA", "VIEW", "INDEX", "PROCEDURE", "FUNCTION",
+        "TRIGGER", "EVENT", "SEQUENCE", "PACKAGE", "USER", "ROLE", "SERVER",
+    ];
+    let word = |t: &(TokenKind, &str), any: &[&str]| {
+        t.0 == TokenKind::Word && any.iter().any(|w| t.1.eq_ignore_ascii_case(w))
+    };
+    let mut rest = tokens.get(1..)?;
+    while rest.first().is_some_and(|t| word(t, &BEFORE)) {
+        rest = &rest[1..];
+    }
+    if rest.len() > 2 && word(&rest[0], &["IF"]) && word(&rest[1], &["EXISTS"]) {
+        rest = &rest[2..];
+    }
+    loop {
+        let name = match *rest.first()? {
+            (TokenKind::Word, name) => name.to_string(),
+            (TokenKind::Quoted, name) if name.starts_with('`') => name[1..name.len() - 1].replace("``", "`"),
+            _ => return None,
+        };
+        match rest.get(1) {
+            Some((_, ".")) => rest = &rest[2..],
+            Some((_, ",")) => return None,
+            _ => return Some(name),
+        }
+    }
+}
+
+/// Whether a word that removes data stands anywhere, strings and comments included.
+#[uniffi::export]
+pub fn names_removal(sql: String) -> bool {
+    sql.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|word| ["DELETE", "DROP", "TRUNCATE"].iter().any(|w| word.eq_ignore_ascii_case(w)))
+}
+
 /// Whether a statement may carry a password, so that it is not kept in the history.
 /// It errs on the side of yes.
 #[uniffi::export]
@@ -305,6 +406,61 @@ mod tests {
             "SELECT 1; DELETE FROM t", "FLUSH TABLES", "whatever",
         ] {
             assert_eq!(classify(sql.into()), StatementKind::Write, "{sql}");
+        }
+    }
+
+    #[test]
+    fn reviews_statements() {
+        let kinds: [(SqlKind, &[&str]); 5] = [
+            (SqlKind::Read, &["SELECT 1", "-- DROP\nSELECT 1"]),
+            (SqlKind::Change, &[
+                "INSERT INTO t VALUES (1)", "REPLACE INTO t VALUES (1)", "update t set a=1 where id=1",
+                "CREATE TABLE t (a int)", "ALTER TABLE t ADD b int", "ALTER TABLE t ADD `drop` int",
+            ]),
+            (SqlKind::WideUpdate, &[
+                "UPDATE t SET a=1", "UPDATE t SET a=(SELECT b FROM u WHERE u.id=1)", "UPDATE t SET a=1 -- WHERE",
+            ]),
+            (SqlKind::Removal, &[
+                "DELETE FROM t WHERE id=1", "DROP TABLE t", "TRUNCATE t", "ALTER TABLE t DROP COLUMN a",
+                "ALTER TABLE t TRUNCATE PARTITION p", "ALTER TABLE t DISCARD TABLESPACE",
+                "CREATE OR REPLACE TABLE t (a int)",
+            ]),
+            (SqlKind::Unknown, &[
+                "CALL p()", "SET @a=1", "GRANT ALL ON *.* TO a", "EXECUTE IMMEDIATE 'x'", "ANALYZE UPDATE t SET a=1",
+                "/*! DROP TABLE t */", "SELECT 1; SELECT 2", "", "UPDATE t SET a='open",
+            ]),
+        ];
+        for (kind, statements) in kinds {
+            for sql in statements {
+                assert_eq!(review_sql(sql.to_string()).kind, kind, "{sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn finds_targets() {
+        for (sql, target) in [
+            ("DROP TABLE IF EXISTS `shop`.`people`", Some("people")), ("DROP DATABASE shop", Some("shop")),
+            ("TRUNCATE TABLE t", Some("t")), ("truncate t", Some("t")),
+            ("ALTER TABLE a.b DROP COLUMN c", Some("b")), ("DROP TEMPORARY TABLE `a``b`", Some("a`b")),
+            ("DROP TABLE a, b", None), ("DROP USER 'a'@'b'", None),
+        ] {
+            let review = review_sql(sql.into());
+            assert_eq!((review.target.as_deref(), review.needs_name), (target, true), "{sql}");
+        }
+        assert_eq!(review_sql("drop table a, b".into()).verb, "DROP");
+        for sql in ["DELETE FROM t", "CREATE OR REPLACE TABLE t (a int)", "SELECT 1"] {
+            assert!(!review_sql(sql.into()).needs_name, "{sql}");
+        }
+    }
+
+    #[test]
+    fn finds_removal_words() {
+        for sql in ["SELECT 'drop'", "/* Delete */ SELECT 1", "EXECUTE IMMEDIATE 'DROP TABLE t'", "TRUNCATE t"] {
+            assert!(names_removal(sql.into()), "{sql}");
+        }
+        for sql in ["SELECT is_deleted, dropped FROM t", "SELECT delete_at FROM t", "SELECT é FROM t"] {
+            assert!(!names_removal(sql.into()), "{sql}");
         }
     }
 }
