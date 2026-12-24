@@ -42,7 +42,7 @@ struct RunningPanel: View {
             }
         }
         .padding(14)
-        .frame(width: 420)
+        .frame(maxWidth: 420)
         .background(Color(theme.background), in: .rect(cornerRadius: 12))
         .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.secondary.opacity(0.3)) }
         .shadow(radius: 12, y: 4)
