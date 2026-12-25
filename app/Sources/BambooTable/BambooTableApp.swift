@@ -10,6 +10,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             url: url.deletingLastPathComponent().appending(path: "passwords.vault"), legacy: KeychainSecretStore()))
     }()
 
+    @MainActor lazy var ui = UIState()
+    @MainActor lazy var actions = TabActions(model: model, ui: ui)
+
     /// `BAMBOO_APPEARANCE=dark|light` overrides the system, to look at both.
     @MainActor func applicationDidFinishLaunching(_ notification: Notification) {
         switch ProcessInfo.processInfo.environment["BAMBOO_APPEARANCE"] {
@@ -17,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "light": NSApp.appearance = NSAppearance(named: .aqua)
         default: break
         }
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [actions] event in actions.takes(event) ? nil : event }
         Task {
             while true {
                 try? await Task.sleep(for: .seconds(15))
@@ -56,17 +60,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct BambooTableApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
-    @State private var ui = UIState()
 
     var body: some Scene {
         Window("BambooTable", id: "main") {
             MainView()
                 .environment(delegate.model)
-                .environment(ui)
+                .environment(delegate.ui)
                 .frame(minWidth: 760, minHeight: 480)
         }
         .windowStyle(.hiddenTitleBar)
-        .commands { TabCommands(model: delegate.model, ui: ui) }
+        .commands { TabCommands(actions: delegate.actions) }
 
         Settings { SettingsView() }
     }

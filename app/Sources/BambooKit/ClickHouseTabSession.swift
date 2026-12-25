@@ -42,6 +42,8 @@ public final class ClickHouseTabSession: TabConnection {
     /// A statement waiting for the user to allow it.
     public private(set) var confirmation: PendingRun?
     public var showsChart = false
+    /// The part of the row panel on show.
+    public var rowPart = RowPart.details
     public var sidebarShowsSaved = false
     /// Text waiting to be put in the editor.
     public var insertion: String?

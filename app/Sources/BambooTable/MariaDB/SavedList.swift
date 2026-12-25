@@ -36,7 +36,7 @@ struct SavedList: View {
                                 }
                             }
                     }
-                    if saved.bookmarks.isEmpty { hint("⌘D in the editor keeps a query here.") }
+                    if saved.bookmarks.isEmpty { hint("\(Shortcuts.shared.label(.bookmark)) in the editor keeps a query here.") }
                     heading("HISTORY")
                     ForEach(history, id: \.self) { sql in
                         row(sql) {

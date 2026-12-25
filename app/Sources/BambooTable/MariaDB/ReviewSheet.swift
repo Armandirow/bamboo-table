@@ -52,10 +52,10 @@ struct ReviewSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.buttonStyle(.bambooPlain).keyboardShortcut(.cancelAction)
-                Button("Apply  ⌘↩") {
+                Button("Apply  \(Shortcuts.shared.label(.run))") {
                     if session.confirmationsToApply(shape) > 1 { confirming = true } else { apply(confirmed: 1) }
                 }
-                .keyboardShortcut(.return, modifiers: .command)
+                .shortcut(.run)
                 .buttonStyle(.bamboo)
             }
         }

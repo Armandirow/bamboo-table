@@ -39,9 +39,11 @@ private let cells = [cell("81"), cell("48213"), cell("2"), cell("1766570400"), c
     let fields = rowFields(columns: columns, cells: cells, table: "mails", hints: hints)
     let result = QueryResult(columns: columns, rows: [cells], capped: false, affectedRows: 0, elapsedMs: 0,
                              target: .readOnly(reason: ""))
-    let text = try drawn(RowSplit(fields: fields, part: .constant(.details)) {
+    let text = try drawn(HStack(spacing: 0) {
         DataGrid(result: result, names: columns.map { hints.names(column: $0.name, table: nil) })
-    }, "row")
+            .tellsRow { ShownRow(owner: $0, fields: fields, part: .constant(.details)) }
+        SidePanel(tabID: UUID()).frame(width: 340)
+    }.environment(UIState()).environment(emptyModel()), "row")
     for expected in ["Row details", "Linked items", "delivered", "2025", "source"] {
         #expect(text.contains(expected), "\(expected) in:\n\(text)")
     }
@@ -163,9 +165,9 @@ private struct UsersMaria: MariaService {
     let content = try #require(session.content)
     let fields = rowFields(columns: content.columns, cells: content.rows[0], hints: hints)
     let theme = Theme(dark: true, accentHex: nil)
-    let host = NSHostingView(rootView: RowPanel(fields: fields, part: .constant(.links),
-                                                backlinks: [Backlink(table: "logs", column: "mailId", key: "id")],
-                                                follow: { _, _ in }, close: {})
+    let host = NSHostingView(rootView: RowPanel(row: ShownRow(
+        owner: UUID(), fields: fields, part: .constant(.links),
+        backlinks: [Backlink(table: "logs", column: "mailId", key: "id")], follow: { _, _ in }))
         .frame(width: 290, height: 560).background(Color(theme.background))
         .environment(\.linkSession, session).environment(\.rowContext, RowContext(hints: hints)).environment(\.theme, theme)
         .foregroundStyle(Color(theme.text), Color(theme.dim)).environment(\.colorScheme, .dark))
@@ -265,4 +267,57 @@ private struct UsersMaria: MariaService {
     #expect(ui.sheet?.id == "trace" && model.trace != nil)
     model.endTrace()
     #expect(model.trace == nil)
+}
+
+/// From a click in the grid to the panel at the other end of the window.
+@Test @MainActor func aClickedLineShowsInTheRightPanel() async throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "row-\(UUID().uuidString).json")
+    let model = AppModel(store: WorkspaceStore(url: url), secrets: InMemorySecretStore(), maria: { _ in UsersMaria() })
+    model.mutate {
+        let group = $0.addGroup(name: "Local", colorHex: "#88AA55")
+        let connection = Connection(groupID: group, name: "shop", engine: .mariadb, host: "h", port: 1, hints: hints)
+        $0.saveConnection(connection)
+        $0.openTab(connection.id)
+    }
+    let tab = try #require(model.workspace.activeTab)
+    let session = try #require(model.session(for: tab.id))
+    await session.connect()
+    if session.database == nil { await session.select(database: "shop") }
+    await session.select(table: "mails")
+    let ui = UIState()
+    let kept = (ui.showsLeft, ui.showsRight)
+    defer { (ui.showsLeft, ui.showsRight) = kept }
+    (ui.showsLeft, ui.showsRight) = (true, true)
+    let host = NSHostingView(rootView: MainView().environment(model).environment(ui).environment(\.colorScheme, .dark))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    func wait() async throws {
+        try await Task.sleep(for: .milliseconds(300))
+        host.layoutSubtreeIfNeeded()
+    }
+    func grid(_ view: NSView) -> GridTableView? { view as? GridTableView ?? view.subviews.lazy.compactMap(grid).first }
+    try await wait()
+    #expect(try drawnText(in: host).contains { $0.contains("No row selected") })
+    let table = try #require(grid(host))
+    let width = table.enclosingScrollView?.frame.width ?? 0
+    table.selectRowIndexes([0], byExtendingSelection: false)
+    try await wait()
+    #expect(ui.row?.fields.map(\.name) == names)
+    let text = try drawnText(in: host).joined(separator: "\n")
+    #expect(text.contains("24 Dec 2025") || text.contains("2025"), "\(text)")
+    if let folder = ProcessInfo.processInfo.environment["BAMBOO_PICTURES"] {
+        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        try bitmap.representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: "clicked.png"))
+    }
+    // Hidden, both give their room to the grid.
+    (ui.showsLeft, ui.showsRight) = (false, false)
+    try await wait()
+    #expect((table.enclosingScrollView?.frame.width ?? 0) > width + 500)
+    // Another table has no selected row.
+    ui.showsRight = true
+    await session.select(table: "Auth_users")
+    try await wait()
+    #expect(ui.row?.fields.isEmpty != false)
 }

@@ -37,7 +37,7 @@ struct RunningPanel: View {
                 if query.isStopping {
                     Text("Stopping…").foregroundStyle(.secondary)
                 } else {
-                    Button("Kill  ⌘.", action: kill).buttonStyle(.bambooDanger).keyboardShortcut(".")
+                    Button("Kill  \(Shortcuts.shared.label(.stop))", action: kill).buttonStyle(.bambooDanger).shortcut(.stop)
                 }
             }
         }

@@ -21,7 +21,7 @@ struct ContentPane: View {
                     Button("Refresh", systemImage: "arrow.clockwise", action: reload)
                         .labelStyle(.iconOnly)
                         .buttonStyle(.bambooIcon)
-                        .keyboardShortcut("r")
+                        .shortcut(.refresh)
                 }
                 if let content = session.content {
                     EditableGrid(session: session, result: content, showsDrafts: true, sort: session.sort,
@@ -34,7 +34,7 @@ struct ContentPane: View {
                                 NSApp.keyWindow?.makeFirstResponder(nil)
                                 applies = true
                             }
-                            .keyboardShortcut(.return, modifiers: .command)
+                            .shortcut(.run)
                             .opacity(0)
                         }
                 } else if session.isLoading {

@@ -24,15 +24,15 @@ struct QueryView: View {
                           schema: session.schema)
                     .clipShape(.rect(cornerRadius: 8))
                 HStack {
-                    Button("Run  ⌘↩") { run() }
-                        .keyboardShortcut(.return, modifiers: .command)
+                    Button("Run  \(Shortcuts.shared.label(.run))") { run() }
+                        .shortcut(.run)
                         .buttonStyle(.bamboo)
                         .disabled(session.isRunning)
-                    Button("☆ Bookmark  ⌘D") {
+                    Button("☆ Bookmark  \(Shortcuts.shared.label(.bookmark))") {
                         name = ""
                         bookmarking = session.statement(in: text.wrappedValue, selection: selection)
                     }
-                    .keyboardShortcut("d")
+                    .shortcut(.bookmark)
                     .buttonStyle(.bambooPlain)
                     Spacer()
                     summary
@@ -86,7 +86,7 @@ struct QueryView: View {
         } else if session.wasStopped {
             ContentUnavailableView("Query stopped", systemImage: "stop.circle")
         } else {
-            ContentUnavailableView("⌘↩ runs the statement at the cursor", systemImage: "terminal")
+            ContentUnavailableView("\(Shortcuts.shared.label(.run)) runs the statement at the cursor", systemImage: "terminal")
         }
     }
 

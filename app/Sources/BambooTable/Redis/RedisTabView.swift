@@ -76,8 +76,8 @@ struct RefreshButton: View {
     var body: some View {
         Button { Task { await session.refresh() } } label: { Image(systemName: "arrow.clockwise") }
             .buttonStyle(.bambooIcon)
-            .keyboardShortcut("r")
-            .help("Refresh (⌘R)")
+            .shortcut(.refresh)
+            .help("Refresh (\(Shortcuts.shared.label(.refresh)))")
             .accessibilityLabel("Refresh")
     }
 }

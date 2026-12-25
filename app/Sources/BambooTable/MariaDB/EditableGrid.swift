@@ -22,17 +22,22 @@ struct EditableGrid: View {
     var body: some View {
         let shape = TableShape(result)
         VStack(spacing: 6) {
-            RowSplit(fields: fields(shape), part: Binding { session.rowPart } set: { session.rowPart = $0 }, backlinks: backlinks(shape), follow: { field, link in
-                guard let value = field.text else { return }
-                follow(field.database, link.table, link.key, value)
-            }, openBacklink: { follow(shape?.database, $0.table, $0.column, $1) }) {
-                DataGrid(result: result, editing: shape.map(editing), sort: sort, onSort: onSort, page: page, theme: theme,
-                         notify: { session.errorMessage = $0 }, onRow: { session.select(row: $0, clicked: $1) }, wanted: session.wantedRow,
-                         names: result.columns.map {
-                             context.hints.names(column: $0.source?.column ?? $0.name, table: $0.source?.table)
-                         })
-            }
-            .environment(\.linkSession, session)
+            DataGrid(result: result, editing: shape.map(editing), sort: sort, onSort: onSort, page: page, theme: theme,
+                     notify: { session.errorMessage = $0 }, onRow: { session.select(row: $0, clicked: $1) }, wanted: session.wantedRow,
+                     names: result.columns.map {
+                         context.hints.names(column: $0.source?.column ?? $0.name, table: $0.source?.table)
+                     })
+                .tellsRow { owner in
+                    ShownRow(owner: owner, fields: fields(shape),
+                             part: Binding { session.rowPart } set: { session.rowPart = $0 },
+                             backlinks: backlinks(shape),
+                             follow: { field, link in
+                                 guard let value = field.text else { return }
+                                 follow(field.database, link.table, link.key, value)
+                             },
+                             openBacklink: { follow(shape?.database, $0.table, $0.column, $1) },
+                             session: session)
+                }
             if let failure = session.applyFailure {
                 HStack {
                     ErrorStrip(text: failure.message) { session.applyFailure = nil }
@@ -132,7 +137,7 @@ struct EditableGrid: View {
             if session.isApplying { ProgressView().controlSize(.small) }
             Spacer()
             Button("Discard") { session.discard(shape) }.buttonStyle(.bambooPlain)
-            Button(session.writesAreImmediate && session.confirmationsToApply(shape) == 1 ? "Apply  ⌘↩" : "Review  ⌘↩") {
+            Button(session.writesAreImmediate && session.confirmationsToApply(shape) == 1 ? "Apply  \(Shortcuts.shared.label(.run))" : "Review  \(Shortcuts.shared.label(.run))") {
                 // Ends any cell editing first, so its value is included.
                 NSApp.keyWindow?.makeFirstResponder(nil)
                 applies = true

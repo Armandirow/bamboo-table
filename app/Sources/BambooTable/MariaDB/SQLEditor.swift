@@ -164,15 +164,14 @@ struct SQLEditor: NSViewRepresentable {
     }
 }
 
-/// Reports what closes the completion list, and takes ⌘I.
+/// Reports what closes the completion list, and takes the keys that ask for it.
 final class CodeTextView: NSTextView {
     weak var coordinator: SQLEditor.Coordinator?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // By character, for keyboards that are not QWERTY.
         if window?.firstResponder === self,
-           event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
-           event.charactersIgnoringModifiers?.lowercased() == "i" {
+           KeyCombo(event) == Shortcuts.shared[.complete] {
             coordinator?.offer(in: self, forced: true)
             return true
         }

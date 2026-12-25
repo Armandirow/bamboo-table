@@ -39,7 +39,7 @@ struct HintsEditor: View {
             }
             Button("Add names") { draft.valueNames.append(NamesDraft()) }.buttonStyle(.bambooPlain)
 
-            heading("Traced columns", "Where Trace (⇧⌘F) looks for an id, separated by commas.").padding(.top, 8)
+            heading("Traced columns", "Where Trace (\(Shortcuts.shared.label(.trace))) looks for an id, separated by commas.").padding(.top, 8)
             TextField("Traced columns", text: $draft.traced, prompt: prompt("mail_id, provider_mail_id")).bambooInput()
         }
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: [UTType(filenameExtension: "prisma") ?? .data, .plainText]) {

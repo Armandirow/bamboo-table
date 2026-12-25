@@ -6,6 +6,13 @@ struct SettingsView: View {
     @AppStorage(AppModel.idleMinutesKey) private var idleMinutes = AppModel.defaultIdleMinutes
 
     var body: some View {
+        TabView {
+            Tab("General", systemImage: "gearshape") { general }
+            Tab("Keyboard", systemImage: "keyboard") { ShortcutsPane().padding(20).frame(width: 460) }
+        }
+    }
+
+    private var general: some View {
         Form {
             Picker("Close idle connections after", selection: $idleMinutes) {
                 Text("Never").tag(0)
@@ -15,7 +22,7 @@ struct SettingsView: View {
                 .font(.callout).foregroundStyle(.secondary)
         }
         .padding(20)
-        .frame(width: 420)
+        .frame(width: 460)
     }
 }
 

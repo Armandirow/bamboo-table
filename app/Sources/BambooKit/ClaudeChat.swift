@@ -35,6 +35,8 @@ public final class ClaudeChat: LiveSession {
 
     public private(set) var entries: [Entry] = []
     public private(set) var isBusy = false
+    /// The question being typed, kept while the panel shows something else.
+    public var draft = ""
     /// The query waiting for the user's answer.
     public private(set) var waiting: Int?
 

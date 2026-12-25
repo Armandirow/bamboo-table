@@ -8,7 +8,6 @@ struct ClickHouseTabView: View {
     @Environment(\.theme) private var theme
     @State private var copyNote: String?
     @State private var row: [Cell]?
-    @State private var part = RowPart.details
     @Environment(\.rowContext) private var context
 
     var body: some View {
@@ -40,8 +39,8 @@ struct ClickHouseTabView: View {
                 Spacer()
                 Button { Task { await session.refresh() } } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.bambooIcon)
-                    .keyboardShortcut("r")
-                    .help("Refresh (⌘R)")
+                    .shortcut(.refresh)
+                    .help("Refresh (\(Shortcuts.shared.label(.refresh)))")
                     .accessibilityLabel("Refresh")
             }
             if session.closedForInactivity {
@@ -87,14 +86,16 @@ struct ClickHouseTabView: View {
     private var data: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let preview = session.preview {
-                RowSplit(fields: row.map { rowFields(columns: preview.columns, cells: $0, table: session.table,
-                                                     hints: context.hints) } ?? [], part: $part) {
-                    DataGrid(result: preview.grid,
-                             sort: session.sortColumn.map { Sort(column: $0, descending: session.sortDescending) },
-                             onSort: { column in Task { await session.sort(by: column) } },
-                             page: session.page, theme: theme, notify: { copyNote = $0 }, onRow: { cells, _ in row = cells },
-                             names: preview.columns.map { context.hints.names(column: $0.name, table: session.table) })
-                }
+                DataGrid(result: preview.grid,
+                         sort: session.sortColumn.map { Sort(column: $0, descending: session.sortDescending) },
+                         onSort: { column in Task { await session.sort(by: column) } },
+                         page: session.page, theme: theme, notify: { copyNote = $0 }, onRow: { cells, _ in row = cells },
+                         names: preview.columns.map { context.hints.names(column: $0.name, table: session.table) })
+                    .tellsRow { owner in
+                        ShownRow(owner: owner, fields: row.map { rowFields(columns: preview.columns, cells: $0, table: session.table,
+                                                                           hints: context.hints) } ?? [],
+                                 part: Binding { session.rowPart } set: { session.rowPart = $0 })
+                    }
                     .overlay { if session.isLoading { LoadingBadge(cancel: session.cancelPreview) } }
             } else if session.isLoading {
                 LoadingBadge(cancel: session.cancelPreview).frame(maxWidth: .infinity, maxHeight: .infinity)

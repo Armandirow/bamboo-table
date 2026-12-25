@@ -19,58 +19,22 @@ extension EnvironmentValues {
     @Entry var linkPath = ""
 }
 
-let showsRowKey = "showsRowDetails"
-
-/// A grid with the selected row beside it.
-struct RowSplit<Grid: View>: View {
-    let fields: [RowField]
-    @Binding var part: RowPart
-    var backlinks: [Backlink] = []
-    /// Follows a link that stays in this connection. Nil when there are none.
-    var follow: (@MainActor (RowField, ColumnLink) -> Void)?
-    var openBacklink: @MainActor (Backlink, String) -> Void = { _, _ in }
-    @ViewBuilder var grid: Grid
-    @AppStorage(showsRowKey) private var shows = true
-
-    var body: some View {
-        HStack(spacing: 0) {
-            grid.frame(minWidth: 120, maxWidth: .infinity)
-            if shows, !fields.isEmpty {
-                BambooRule(vertical: true)
-                RowPanel(fields: fields, part: $part, backlinks: backlinks, follow: follow,
-                         openBacklink: openBacklink) { shows = false }
-                    .frame(width: 300)
-            }
-        }
-    }
-}
-
 struct RowPanel: View {
-    let fields: [RowField]
-    @Binding var part: RowPart
-    var backlinks: [Backlink] = []
-    var follow: (@MainActor (RowField, ColumnLink) -> Void)?
-    var openBacklink: @MainActor (Backlink, String) -> Void = { _, _ in }
-    let close: () -> Void
+    let row: ShownRow
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                BambooSegmented(label: "Row", selection: $part,
-                                segments: [("Row details", .details), ("Linked items", .links)], fills: true)
-                Button(action: close) { Image(systemName: "xmark") }
-                    .buttonStyle(.plain)
-                    .help("Hide the row (⇧⌘I shows it again)")
-                    .accessibilityLabel("Hide the row")
-            }
-            // Apart, so that each part starts at its top.
-            switch part {
-            case .details: ScrollView { RowFieldList(fields: fields, showsLinks: false) }
-            case .links: ScrollView { LinkedItems(fields: fields, backlinks: backlinks, follow: follow, openBacklink: openBacklink) }
+        // Apart, so that each part starts at its top.
+        Group {
+            switch row.part.wrappedValue {
+            case .details: ScrollView { RowFieldList(fields: row.fields, showsLinks: false) }
+            case .links:
+                ScrollView {
+                    LinkedItems(fields: row.fields, backlinks: row.backlinks, follow: row.follow, openBacklink: row.openBacklink)
+                }
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 4)
+        .padding(.bottom, 4)
     }
 }
 

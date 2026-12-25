@@ -13,6 +13,7 @@ struct MainView: View {
 
         VStack(spacing: 0) {
             titleBar(group, theme)
+                .background(TitleBarArea())
                 .background(LinearGradient(stops: [.init(color: Color(theme.accent, 0.22), location: 0),
                                                    .init(color: .clear, location: 0.55)],
                                            startPoint: .leading, endPoint: .trailing))
@@ -20,14 +21,20 @@ struct MainView: View {
                 GroupBanner(group: group)
             }
             HStack(spacing: 0) {
-                SidebarView()
-                    .frame(width: 240)
-                BambooRule(vertical: true)
+                if ui.showsLeft {
+                    SidebarView()
+                        .frame(width: 240)
+                    BambooRule(vertical: true)
+                }
                 if let tab = model.workspace.activeTab {
                     TabContentView(tab: tab).id(tab.id)
-                    if ui.showsClaude {
+                    if ui.showsRight, model.hasRightPanel {
                         BambooRule(vertical: true)
-                        ClaudePanel(tabID: tab.id).frame(width: 340).id(tab.id)
+                        SidePanel(tabID: tab.id)
+                            // Narrower in a small window.
+                            .frame(minWidth: 260, maxWidth: 340)
+                            .environment(\.rowContext, ui.rowContext(tab, in: model))
+                            .id(tab.id)
                     }
                 } else if model.workspace.connections.isEmpty {
                     welcome
@@ -99,25 +106,37 @@ struct MainView: View {
 
     private func titleBar(_ group: ConnectionGroup?, _ theme: Theme) -> some View {
         HStack(spacing: 8) {
+            barButton("sidebar.left", ui.showsLeft ? "Hide the left panel" : "Show the left panel", .leftPanel) { ui.showsLeft.toggle() }
             Image(nsImage: Artwork.mark(dark: true)).resizable().frame(width: 24, height: 24)
                 .accessibilityHidden(true)
+                .allowsHitTesting(false)
             Text("bamboo\(Text("table").foregroundStyle(Color(theme.accent)))")
                 .font(.system(size: 16, weight: .heavy))
                 .tracking(-0.3)
                 .fixedSize()
+                .allowsHitTesting(false)
             if let group, let tab = model.workspace.activeTab {
-                Text("\(group.name) / \(tab.title)").foregroundStyle(.secondary).lineLimit(1)
+                Text("\(group.name) / \(tab.title)").foregroundStyle(.secondary).lineLimit(1).allowsHitTesting(false)
             }
             Spacer()
-            if model.workspace.activeTab != nil {
-                Button { ui.showsClaude.toggle() } label: { Label("Claude", systemImage: "sparkles") }
-                    .buttonStyle(.bambooPlain)
-                    .help("Claude (⌘J)")
+            SettingsLink { Image(systemName: "gearshape") }
+                .buttonStyle(.bambooIcon)
+                .help("Settings and keyboard shortcuts (⌘,)")
+                .accessibilityLabel("Settings")
+            if model.hasRightPanel {
+                barButton("sidebar.right", ui.showsRight ? "Hide the right panel" : "Show the right panel", .rightPanel) { ui.showsRight.toggle() }
             }
         }
         .padding(.leading, 80) // clear of the window buttons
         .padding(.trailing, 12)
         .frame(height: 38)
+    }
+
+    private func barButton(_ symbol: String, _ title: String, _ action: ShortcutAction, press: @escaping () -> Void) -> some View {
+        Button(action: press) { Image(systemName: symbol) }
+            .buttonStyle(.bambooIcon)
+            .help("\(title) (\(Shortcuts.shared.label(action)))")
+            .accessibilityLabel(title)
     }
 
     private var welcome: some View {

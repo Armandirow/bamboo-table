@@ -22,9 +22,9 @@ struct RequestView: View {
                             color: NSColor(theme.text))
                     .background(Color(theme.field), in: .rect(cornerRadius: 8))
                 HStack {
-                    Button("Run ⌘↩") { Task { await session.send(text) } }
+                    Button("Run \(Shortcuts.shared.label(.run))") { Task { await session.send(text) } }
                         .buttonStyle(.bamboo)
-                        .keyboardShortcut(.return, modifiers: .command)
+                        .shortcut(.run)
                         .disabled(session.isSending)
                     Text("Only requests that read are sent.").foregroundStyle(.secondary)
                     Spacer()

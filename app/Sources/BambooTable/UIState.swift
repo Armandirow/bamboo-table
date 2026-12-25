@@ -1,4 +1,5 @@
 import BambooKit
+import Foundation
 import Observation
 
 enum SheetRoute: Identifiable {
@@ -26,7 +27,22 @@ final class UIState {
     var sheet: SheetRoute?
     var pendingDelete: PendingDelete?
     var showsQuickJump = false
+    /// The panels stay as they were left.
+    var showsLeft = shown("showsLeftPanel") { didSet { UserDefaults.standard.set(showsLeft, forKey: "showsLeftPanel") } }
+    var showsRight = shown("showsRightPanel") { didSet { UserDefaults.standard.set(showsRight, forKey: "showsRightPanel") } }
+    /// The right panel is on Claude, not on the row.
     var showsClaude = false
+    /// The row's part to show while no row is selected.
+    var rowPart = RowPart.details
+    var row: ShownRow?
+
+    private static func shown(_ key: String) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+
+    /// Opens the right panel on Claude, or closes it when it is there already.
+    func toggleClaude() {
+        showsRight = !(showsRight && showsClaude)
+        showsClaude = true
+    }
 
     /// Opens Trace on the active tab's group, searching for a value if there is one.
     func trace(_ value: String, in model: AppModel) {

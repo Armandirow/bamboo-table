@@ -14,7 +14,6 @@ struct ClickHouseQueryView: View {
     @State private var name = ""
     @State private var copyNote: String?
     @State private var row: [Cell]?
-    @State private var part = RowPart.details
     @Environment(\.rowContext) private var context
 
     private var text: Binding<String> {
@@ -28,15 +27,15 @@ struct ClickHouseQueryView: View {
                 SQLEditor(text: text, selection: $selection, insertion: $session.insertion, schema: session.schema)
                     .clipShape(.rect(cornerRadius: 8))
                 HStack {
-                    Button("Run  ⌘↩") { Task { await session.run(sql: text.wrappedValue, selection: selection) } }
-                        .keyboardShortcut(.return, modifiers: .command)
+                    Button("Run  \(Shortcuts.shared.label(.run))") { Task { await session.run(sql: text.wrappedValue, selection: selection) } }
+                        .shortcut(.run)
                         .buttonStyle(.bamboo)
                         .disabled(session.isRunning)
-                    Button("☆ Bookmark  ⌘D") {
+                    Button("☆ Bookmark  \(Shortcuts.shared.label(.bookmark))") {
                         name = ""
                         bookmarking = session.statement(in: text.wrappedValue, selection: selection)
                     }
-                    .keyboardShortcut("d")
+                    .shortcut(.bookmark)
                     .buttonStyle(.bambooPlain)
                     Spacer()
                     summary
@@ -83,17 +82,18 @@ struct ClickHouseQueryView: View {
                 if session.showsChart {
                     ResultChart(result: result)
                 } else {
-                    RowSplit(fields: row.map { rowFields(columns: result.columns, cells: $0, hints: context.hints) } ?? [],
-                             part: $part) {
-                        DataGrid(result: result.grid, theme: theme, notify: { copyNote = $0 }, onRow: { cells, _ in row = cells },
-                                 names: result.columns.map { context.hints.names(column: $0.name, table: nil) })
-                    }
+                    DataGrid(result: result.grid, theme: theme, notify: { copyNote = $0 }, onRow: { cells, _ in row = cells },
+                             names: result.columns.map { context.hints.names(column: $0.name, table: nil) })
+                        .tellsRow { owner in
+                            ShownRow(owner: owner, fields: row.map { rowFields(columns: result.columns, cells: $0, hints: context.hints) } ?? [],
+                                     part: Binding { session.rowPart } set: { session.rowPart = $0 })
+                        }
                 }
             }
         } else if session.wasStopped {
             ContentUnavailableView("Query stopped", systemImage: "stop.circle")
         } else {
-            ContentUnavailableView("⌘↩ runs the statement at the cursor", systemImage: "terminal")
+            ContentUnavailableView("\(Shortcuts.shared.label(.run)) runs the statement at the cursor", systemImage: "terminal")
         }
     }
 

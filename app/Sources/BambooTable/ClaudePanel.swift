@@ -43,21 +43,17 @@ struct ClaudePanel: View {
 }
 
 struct ClaudeConversation: View {
-    let chat: ClaudeChat
+    @Bindable var chat: ClaudeChat
     let context: () -> String
     let insert: (String) -> Void
     @Environment(\.theme) private var theme
-    @State private var question = ""
     @FocusState private var typing: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Label("Claude", systemImage: "sparkles").fontWeight(.semibold)
-                Spacer()
-                if !chat.entries.isEmpty {
-                    Button("New conversation") { Task { await chat.clear() } }.buttonStyle(.bambooPlain)
-                }
+            if !chat.entries.isEmpty {
+                Button("New conversation") { Task { await chat.clear() } }.buttonStyle(.bambooPlain)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
             ScrollViewReader { scroll in
                 ScrollView {
@@ -72,7 +68,7 @@ struct ClaudeConversation: View {
                 .onChange(of: chat.entries.last?.kind) { scroll.scrollTo("end") }
             }
             HStack(alignment: .bottom) {
-                TextField("Ask about this database…", text: $question, axis: .vertical)
+                TextField("Ask about this database…", text: $chat.draft, axis: .vertical)
                     .lineLimit(1...6)
                     .bambooField()
                     .focused($typing)
@@ -84,7 +80,7 @@ struct ClaudeConversation: View {
                 }
             }
         }
-        .padding(8)
+        .padding([.horizontal, .bottom], 8)
         .onAppear { typing = true }
         .sheet(isPresented: Binding(get: { lastQuestion != nil }, set: { _ in })) {
             if let (id, sql, place) = lastQuestion {
@@ -116,8 +112,8 @@ struct ClaudeConversation: View {
 
     private func send() {
         guard !chat.isBusy else { return }
-        let text = question
-        question = ""
+        let text = chat.draft
+        chat.draft = ""
         Task { await chat.send(text, context: context()) }
     }
 
