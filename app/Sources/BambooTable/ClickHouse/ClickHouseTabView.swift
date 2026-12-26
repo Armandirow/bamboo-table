@@ -9,6 +9,7 @@ struct ClickHouseTabView: View {
     @State private var copyNote: String?
     @State private var row: [Cell]?
     @Environment(\.rowContext) private var context
+    @Environment(UIState.self) private var ui: UIState?
 
     var body: some View {
         switch session.state {
@@ -32,7 +33,7 @@ struct ClickHouseTabView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 BambooSegmented(label: "View", selection: $session.view,
-                                segments: [("Data", .data), ("Columns", .columns), ("Query", .query)])
+                                segments: [("Data", .data), ("Columns", .columns)])
                 if session.view != .query, let table = session.table {
                     Text(table).fontWeight(.semibold).lineLimit(1)
                 }
@@ -42,6 +43,7 @@ struct ClickHouseTabView: View {
                     .shortcut(.refresh)
                     .help("Refresh (\(Shortcuts.shared.label(.refresh)))")
                     .accessibilityLabel("Refresh")
+                QueryTab(selection: $session.view, value: .query)
             }
             if session.closedForInactivity {
                 ReconnectedStrip { session.closedForInactivity = false }
@@ -63,6 +65,7 @@ struct ClickHouseTabView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(8)
+        .opensClaude(when: session.view == .query)
     }
 
     private var columns: some View {
@@ -90,11 +93,11 @@ struct ClickHouseTabView: View {
                          sort: session.sortColumn.map { Sort(column: $0, descending: session.sortDescending) },
                          onSort: { column in Task { await session.sort(by: column) } },
                          page: session.page, theme: theme, notify: { copyNote = $0 }, onRow: { cells, _ in row = cells },
+                         onClick: { ui?.showsClaude = false },
                          names: preview.columns.map { context.hints.names(column: $0.name, table: session.table) })
                     .tellsRow { owner in
                         ShownRow(owner: owner, fields: row.map { rowFields(columns: preview.columns, cells: $0, table: session.table,
-                                                                           hints: context.hints) } ?? [],
-                                 part: Binding { session.rowPart } set: { session.rowPart = $0 })
+                                                                           hints: context.hints) } ?? [])
                     }
                     .overlay { if session.isLoading { LoadingBadge(cancel: session.cancelPreview) } }
             } else if session.isLoading {

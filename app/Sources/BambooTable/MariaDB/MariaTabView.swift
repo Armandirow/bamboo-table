@@ -43,11 +43,12 @@ struct MariaTabView: View {
                         .accessibilityLabel("Forward")
                 }
                 BambooSegmented(label: "View", selection: $session.mode,
-                                segments: [("Structure", .structure), ("Content", .content), ("Query", .query)])
-                if let table = session.table {
+                                segments: [("Structure", .structure), ("Content", .content)])
+                if session.mode != .query, let table = session.table {
                     Text(table).fontWeight(.semibold).lineLimit(1)
                 }
                 Spacer()
+                QueryTab(selection: $session.mode, value: .query)
             }
             if session.closedForInactivity {
                 ReconnectedStrip(losesSession: true) { session.closedForInactivity = false }
@@ -65,6 +66,7 @@ struct MariaTabView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(8)
+        .opensClaude(when: session.mode == .query)
         .onAppear(perform: watchArrows)
         .onDisappear {
             if let arrows { NSEvent.removeMonitor(arrows) }

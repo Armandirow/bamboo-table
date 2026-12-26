@@ -48,6 +48,7 @@ struct ClaudeConversation: View {
     let insert: (String) -> Void
     @Environment(\.theme) private var theme
     @FocusState private var typing: Bool
+    @Environment(UIState.self) private var ui: UIState?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -81,7 +82,10 @@ struct ClaudeConversation: View {
             }
         }
         .padding([.horizontal, .bottom], 8)
-        .onAppear { typing = true }
+        .onAppear {
+            typing = ui?.typesToClaude == true
+            ui?.typesToClaude = false
+        }
         .sheet(isPresented: Binding(get: { lastQuestion != nil }, set: { _ in })) {
             if let (id, sql, place) = lastQuestion {
                 ConfirmSheet(title: "Really run what Claude wrote?", sql: sql,

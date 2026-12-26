@@ -19,18 +19,17 @@ extension EnvironmentValues {
     @Entry var linkPath = ""
 }
 
+/// The fields of a row, then what it is linked to.
 struct RowPanel: View {
     let row: ShownRow
 
     var body: some View {
-        // Apart, so that each part starts at its top.
-        Group {
-            switch row.part.wrappedValue {
-            case .details: ScrollView { RowFieldList(fields: row.fields, showsLinks: false) }
-            case .links:
-                ScrollView {
-                    LinkedItems(fields: row.fields, backlinks: row.backlinks, follow: row.follow, openBacklink: row.openBacklink)
-                }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                RowFieldList(fields: row.fields, showsLinks: false)
+                BambooRule()
+                Text("Linked items").fontWeight(.semibold)
+                LinkedItems(fields: row.fields, backlinks: row.backlinks, follow: row.follow, openBacklink: row.openBacklink)
             }
         }
         .padding(.horizontal, 10)

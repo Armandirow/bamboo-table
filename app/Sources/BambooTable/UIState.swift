@@ -32,8 +32,8 @@ final class UIState {
     var showsRight = shown("showsRightPanel") { didSet { UserDefaults.standard.set(showsRight, forKey: "showsRightPanel") } }
     /// The right panel is on Claude, not on the row.
     var showsClaude = false
-    /// The row's part to show while no row is selected.
-    var rowPart = RowPart.details
+    /// Claude was asked for by the user, so its field takes the keyboard. Not so when it only comes into view.
+    @ObservationIgnored var typesToClaude = false
     var row: ShownRow?
 
     private static func shown(_ key: String) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
@@ -41,6 +41,7 @@ final class UIState {
     /// Opens the right panel on Claude, or closes it when it is there already.
     func toggleClaude() {
         showsRight = !(showsRight && showsClaude)
+        typesToClaude = showsRight
         showsClaude = true
     }
 

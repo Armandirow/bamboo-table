@@ -12,10 +12,6 @@ public struct TableID: Hashable, Sendable {
     public let table: String
 }
 
-/// What the column beside the views lists.
-/// What the panel beside a grid shows of the selected row.
-public enum RowPart: Sendable { case details, links }
-
 /// A row to select in the grid, or none.
 public struct WantedRow: Equatable, Sendable {
     public let cells: [Cell]?
@@ -102,8 +98,6 @@ public final class TabSession {
     public private(set) var selectedRow: [Cell]?
     /// A row the grid is asked to select, until it answers.
     public private(set) var wantedRow: WantedRow?
-    /// What the panel shows of the row.
-    public var rowPart = RowPart.details
     /// The links folded or unfolded by hand in the row panel, which stay so from row to row.
     public var toggledLinks: Set<String> = []
     /// Bumped each time rows are read again, for what is shown beside them.
@@ -346,9 +340,8 @@ public final class TabSession {
         let sort: Sort?
         let page: Int
         let mode: ViewMode
-        /// The selected row, and what was shown of it.
+        /// The selected row.
         var row: [Cell]?
-        var part = RowPart.details
     }
 
     private static let placesKept = 50
@@ -361,7 +354,7 @@ public final class TabSession {
         if let goingTo { return goingTo }
         return table == nil && selectedRow == nil ? nil
             : Place(database: database, table: table, filter: appliedFilter, sort: sort, page: page, mode: mode,
-                    row: selectedRow, part: rowPart)
+                    row: selectedRow)
     }
 
     /// Told by the grid which row is selected. A click is a step to come back from; moving with the
@@ -384,7 +377,7 @@ public final class TabSession {
     public func follow(database: String?, table: String, column: String, value: String) async {
         leave()
         await show(Place(database: database ?? self.database, table: table, filter: rowFilter(column: column, value: value),
-                         sort: nil, page: 0, mode: .content, part: rowPart))
+                         sort: nil, page: 0, mode: .content))
     }
 
     public func goBack() async {
@@ -421,7 +414,6 @@ public final class TabSession {
     }
 
     private func want(_ place: Place) {
-        rowPart = place.part
         wantedRow = WantedRow(cells: place.row)
     }
 

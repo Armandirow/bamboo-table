@@ -41,7 +41,7 @@ private let cells = [cell("81"), cell("48213"), cell("2"), cell("1766570400"), c
                              target: .readOnly(reason: ""))
     let text = try drawn(HStack(spacing: 0) {
         DataGrid(result: result, names: columns.map { hints.names(column: $0.name, table: nil) })
-            .tellsRow { ShownRow(owner: $0, fields: fields, part: .constant(.details)) }
+            .tellsRow { ShownRow(owner: $0, fields: fields) }
         SidePanel(tabID: UUID()).frame(width: 340)
     }.environment(UIState()).environment(emptyModel()), "row")
     for expected in ["Row details", "Linked items", "delivered", "2025", "source"] {
@@ -166,7 +166,7 @@ private struct UsersMaria: MariaService {
     let fields = rowFields(columns: content.columns, cells: content.rows[0], hints: hints)
     let theme = Theme(dark: true, accentHex: nil)
     let host = NSHostingView(rootView: RowPanel(row: ShownRow(
-        owner: UUID(), fields: fields, part: .constant(.links),
+        owner: UUID(), fields: fields,
         backlinks: [Backlink(table: "logs", column: "mailId", key: "id")], follow: { _, _ in }))
         .frame(width: 290, height: 560).background(Color(theme.background))
         .environment(\.linkSession, session).environment(\.rowContext, RowContext(hints: hints)).environment(\.theme, theme)
@@ -219,19 +219,17 @@ private struct UsersMaria: MariaService {
     try await update()
     try await click(0)
     #expect(session.selectedRow == [cell("1")] && session.canGoBack)
-    session.rowPart = .links
     try await click(1)
-    session.rowPart = .details
     table.selectRowIndexes([2], byExtendingSelection: false)
     try await update()
     #expect(session.selectedRow == [cell("3")])
     let loads = session.loads
     await session.goBack()
     try await update()
-    #expect(table.selectedRow == 0 && session.selectedRow == [cell("1")] && session.rowPart == .links && session.wantedRow == nil)
+    #expect(table.selectedRow == 0 && session.selectedRow == [cell("1")] && session.wantedRow == nil)
     await session.goForward()
     try await update()
-    #expect(table.selectedRow == 2 && session.rowPart == .details && !session.canGoForward)
+    #expect(table.selectedRow == 2 && !session.canGoForward)
     await session.goBack()
     await session.goBack()
     try await update()
@@ -299,7 +297,7 @@ private struct UsersMaria: MariaService {
     func grid(_ view: NSView) -> GridTableView? { view as? GridTableView ?? view.subviews.lazy.compactMap(grid).first }
     try await wait()
     #expect(try drawnText(in: host).contains { $0.contains("No row selected") })
-    let table = try #require(grid(host))
+    var table = try #require(grid(host))
     let width = table.enclosingScrollView?.frame.width ?? 0
     table.selectRowIndexes([0], byExtendingSelection: false)
     try await wait()
@@ -311,6 +309,22 @@ private struct UsersMaria: MariaService {
         host.cacheDisplay(in: host.bounds, to: bitmap)
         try bitmap.representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: "clicked.png"))
     }
+    #expect(text.contains("Linked items"), "\(text)")
+    // A click on the same line brings its details back from Claude; a query has no line, so it goes to Claude.
+    ui.showsClaude = true
+    table.coordinator?.clicked()
+    #expect(!ui.showsClaude)
+    session.mode = .query
+    try await wait()
+    #expect(ui.showsClaude && (window.firstResponder as? NSTextView)?.isFieldEditor != true)
+    if let folder = ProcessInfo.processInfo.environment["BAMBOO_PICTURES"] {
+        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        try bitmap.representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: "toquery.png"))
+    }
+    session.mode = .content
+    try await wait()
+    table = try #require(grid(host))
     // Hidden, both give their room to the grid.
     (ui.showsLeft, ui.showsRight) = (false, false)
     try await wait()

@@ -30,6 +30,8 @@ struct DataGrid: NSViewRepresentable {
     /// Told the row when just one that is on the server is selected, else nil. Follows it when rows move.
     /// The flag says whether the user clicked it.
     var onRow: (@MainActor ([Cell]?, Bool) -> Void)?
+    /// Told of a click that leaves one such row selected, even the one that was.
+    var onClick: (@MainActor () -> Void)?
     /// A row to select once, by its key.
     var wanted: WantedRow?
     /// What the codes in a column stand for, by column.
@@ -90,6 +92,7 @@ class GridTableView: NSTableView {
         coordinator?.clicking = true
         super.mouseDown(with: event)
         coordinator?.clicking = false
+        coordinator?.clicked()
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -238,11 +241,20 @@ final class GridCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         told = nil
     }
 
+    private var onlyRow: [Cell]? {
+        guard let table, table.selectedRowIndexes.count == 1, rows.indices.contains(table.selectedRow),
+              case .existing(let cells) = rows[table.selectedRow] else { return nil }
+        return cells
+    }
+
+    /// After the mouse did what it does to the selection.
+    func clicked() {
+        if onlyRow != nil { grid.onClick?() }
+    }
+
     private func tellRow() {
-        guard grid.onRow != nil, let table else { return }
-        var row: [Cell]?
-        if table.selectedRowIndexes.count == 1, rows.indices.contains(table.selectedRow),
-           case .existing(let cells) = rows[table.selectedRow] { row = cells }
+        guard grid.onRow != nil, table != nil else { return }
+        let row = onlyRow
         guard told != .some(row) else { return }
         told = .some(row)
         // Not while a view is being updated.

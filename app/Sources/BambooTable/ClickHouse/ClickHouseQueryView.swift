@@ -15,6 +15,7 @@ struct ClickHouseQueryView: View {
     @State private var copyNote: String?
     @State private var row: [Cell]?
     @Environment(\.rowContext) private var context
+    @Environment(UIState.self) private var ui: UIState?
 
     private var text: Binding<String> {
         Binding { model.workspace.tabs.first { $0.id == tabID }?.text ?? "" }
@@ -83,10 +84,10 @@ struct ClickHouseQueryView: View {
                     ResultChart(result: result)
                 } else {
                     DataGrid(result: result.grid, theme: theme, notify: { copyNote = $0 }, onRow: { cells, _ in row = cells },
+                             onClick: { ui?.showsClaude = false },
                              names: result.columns.map { context.hints.names(column: $0.name, table: nil) })
                         .tellsRow { owner in
-                            ShownRow(owner: owner, fields: row.map { rowFields(columns: result.columns, cells: $0, hints: context.hints) } ?? [],
-                                     part: Binding { session.rowPart } set: { session.rowPart = $0 })
+                            ShownRow(owner: owner, fields: row.map { rowFields(columns: result.columns, cells: $0, hints: context.hints) } ?? [])
                         }
                 }
             }

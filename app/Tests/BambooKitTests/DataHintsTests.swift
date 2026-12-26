@@ -211,14 +211,10 @@ private func column(_ name: String, table: String? = nil) -> ResultColumn {
     await session.select(table: "people")
     let row = [text("2"), Cell.null]
     session.select(row: row, clicked: true)
-    session.rowPart = .links
     await session.follow(database: nil, table: "orders", column: "personId", value: "2")
     #expect(session.selectedRow == nil && session.wantedRow?.cells == nil)
-    // The panel stays on the tab it was on.
-    #expect(session.rowPart == .links)
-    session.rowPart = .details
     await session.goBack()
-    #expect(session.table == "people" && session.wantedRow == WantedRow(cells: row) && session.rowPart == .links)
+    #expect(session.table == "people" && session.wantedRow == WantedRow(cells: row))
     session.select(row: row, clicked: false)
     #expect(session.selectedRow == row && session.canGoForward)
 }

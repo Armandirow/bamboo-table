@@ -6,7 +6,6 @@ struct ShownRow {
     /// The grid it comes from.
     let owner: UUID
     let fields: [RowField]
-    let part: Binding<RowPart>
     var backlinks: [Backlink] = []
     /// Follows a link that stays in this connection. Nil when there are none.
     var follow: (@MainActor (RowField, ColumnLink) -> Void)?
@@ -38,17 +37,39 @@ extension View {
     func tellsRow(_ row: @escaping (UUID) -> ShownRow) -> some View { modifier(TellsRow(row: row)) }
 }
 
-enum PanelPart: Hashable { case details, links, claude }
+private struct OpensClaude: ViewModifier {
+    let isQuery: Bool
+    @Environment(UIState.self) private var ui: UIState?
 
-/// The right panel: the selected row, what it is linked to, and Claude.
+    func body(content: Content) -> some View {
+        content.onChange(of: isQuery, initial: true) { if isQuery { ui?.showsClaude = true } }
+    }
+}
+
+extension View {
+    /// Turns the right panel to Claude on the way to a query, where no row is selected yet.
+    func opensClaude(when isQuery: Bool) -> some View { modifier(OpensClaude(isQuery: isQuery)) }
+}
+
+/// Query, at the right of a tab's header: apart from the views of the table on screen.
+struct QueryTab<Value: Hashable>: View {
+    @Binding var selection: Value
+    let value: Value
+
+    var body: some View {
+        BambooSegmented(label: "Query", selection: $selection, segments: [("Query", value)])
+    }
+}
+
+/// The right panel: the selected row with what it is linked to, or Claude.
 struct SidePanel: View {
     let tabID: UUID
     @Environment(UIState.self) private var ui
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            BambooSegmented(label: "Right panel", selection: part,
-                            segments: [("Row details", .details), ("Linked items", .links), ("Claude", .claude)], fills: true)
+            BambooSegmented(label: "Right panel", selection: showsClaude,
+                            segments: [("Row details", false), ("Claude", true)], fills: true)
                 .padding(.horizontal, 8)
             if ui.showsClaude {
                 ClaudePanel(tabID: tabID)
@@ -63,15 +84,10 @@ struct SidePanel: View {
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
-    private var part: Binding<PanelPart> {
-        Binding {
-            if ui.showsClaude { return .claude }
-            return (ui.row?.part.wrappedValue ?? ui.rowPart) == .links ? .links : .details
-        } set: { part in
-            ui.showsClaude = part == .claude
-            guard part != .claude else { return }
-            ui.rowPart = part == .links ? .links : .details
-            ui.row?.part.wrappedValue = ui.rowPart
+    private var showsClaude: Binding<Bool> {
+        Binding { ui.showsClaude } set: {
+            ui.typesToClaude = $0 && !ui.showsClaude
+            ui.showsClaude = $0
         }
     }
 }
