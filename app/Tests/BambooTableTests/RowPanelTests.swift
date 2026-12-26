@@ -321,3 +321,40 @@ private struct UsersMaria: MariaService {
     try await wait()
     #expect(ui.row?.fields.isEmpty != false)
 }
+
+/// Before and after the first query, the editor has the whole width and leaves most of the height to the rows.
+@Test @MainActor func theQueryEditorKeepsItsPlace() async throws {
+    let defaults = UserDefaults.standard, kept = defaults.object(forKey: "editorHeight")
+    defaults.removeObject(forKey: "editorHeight")
+    defer { defaults.set(kept, forKey: "editorHeight") }
+    let model = emptyModel()
+    let config = MariaConfig(host: "h", port: 1, user: "u", password: nil, database: "shop", tls: false, tunnel: nil)
+    let session = TabSession(config: config, connector: { _ in UsersMaria() }, levels: { .careful })
+    await session.connect()
+    let host = NSHostingView(rootView: QueryView(session: session, tabID: UUID()).environment(model).environment(\.colorScheme, .dark))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    func editor(_ view: NSView) -> CodeTextView? { view as? CodeTextView ?? view.subviews.lazy.compactMap(editor).first }
+    func size() async throws -> NSSize {
+        try await Task.sleep(for: .milliseconds(300))
+        host.layoutSubtreeIfNeeded()
+        return try #require(editor(host)?.enclosingScrollView).frame.size
+    }
+    func isRight(_ size: NSSize) -> Bool { size.width > 1080 && (100...260).contains(size.height) }
+    let before = try await size()
+    #expect(isRight(before), "\(before)")
+    await session.run(sql: "SELECT 1", selection: NSRange(location: 0, length: 0))
+    #expect(session.queryResult != nil)
+    let after = try await size()
+    #expect(isRight(after) && after == before, "\(after)")
+    if let folder = ProcessInfo.processInfo.environment["BAMBOO_PICTURES"] {
+        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        try bitmap.representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: "query.png"))
+    }
+    // A height dragged in a taller window still leaves room for the rows.
+    defaults.set(5000.0, forKey: "editorHeight")
+    let tall = try await size()
+    #expect(tall.height > 400 && tall.height < 780, "\(tall)")
+}

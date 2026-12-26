@@ -22,7 +22,7 @@ struct ClickHouseQueryView: View {
     }
 
     var body: some View {
-        VSplitView {
+        EditorSplit {
             VStack(spacing: 6) {
                 SQLEditor(text: text, selection: $selection, insertion: $session.insertion, schema: session.schema)
                     .clipShape(.rect(cornerRadius: 8))
@@ -41,8 +41,8 @@ struct ClickHouseQueryView: View {
                     summary
                 }
             }
-            .frame(minHeight: 110, idealHeight: 170)
-            results.frame(minHeight: 120, maxHeight: .infinity)
+        } results: {
+            results.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay {
                     if let query = session.running { RunningPanel(query: query) { session.cancel() } }
                 }

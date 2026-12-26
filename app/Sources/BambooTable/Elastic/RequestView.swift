@@ -16,7 +16,7 @@ struct RequestView: View {
     }
 
     var body: some View {
-        VSplitView {
+        EditorSplit {
             VStack(alignment: .leading, spacing: 6) {
                 PlainEditor(text: Binding(get: { text }, set: { model.setText($0, tab: tabID) }),
                             color: NSColor(theme.text))
@@ -34,7 +34,7 @@ struct RequestView: View {
                     }
                 }
             }
-            .frame(minHeight: 120)
+        } results: {
             Group {
                 if session.isSending {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -48,7 +48,6 @@ struct RequestView: View {
                     Color.clear
                 }
             }
-            .frame(minHeight: 120)
         }
     }
 }

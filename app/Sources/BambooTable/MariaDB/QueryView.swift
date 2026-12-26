@@ -18,7 +18,7 @@ struct QueryView: View {
     }
 
     var body: some View {
-        VSplitView {
+        EditorSplit {
             VStack(spacing: 6) {
                 SQLEditor(text: text, selection: $selection, insertion: $session.insertion,
                           schema: session.schema)
@@ -38,8 +38,8 @@ struct QueryView: View {
                     summary
                 }
             }
-            .frame(minHeight: 110, idealHeight: 170)
-            results.frame(minHeight: 120, maxHeight: .infinity)
+        } results: {
+            results.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay {
                     if let query = session.running { RunningPanel(query: query) { Task { await session.cancel() } } }
                 }
