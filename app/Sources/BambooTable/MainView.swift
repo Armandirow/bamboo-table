@@ -32,7 +32,7 @@ struct MainView: View {
                         BambooRule(vertical: true)
                         SidePanel(tabID: tab.id)
                             // Narrower in a small window.
-                            .frame(minWidth: 260, maxWidth: 340)
+                            .frame(minWidth: 260, maxWidth: ui.isRightWide ? RowPanel.fieldsWidth * 2 : RowPanel.fieldsWidth)
                             .environment(\.rowContext, ui.rowContext(tab, in: model))
                             .id(tab.id)
                     }

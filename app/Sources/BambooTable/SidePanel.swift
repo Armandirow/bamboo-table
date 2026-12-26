@@ -74,7 +74,7 @@ struct SidePanel: View {
             if ui.showsClaude {
                 ClaudePanel(tabID: tabID)
             } else if let row = ui.row, !row.fields.isEmpty {
-                RowPanel(row: row).environment(\.linkSession, row.session)
+                RowPanel(row: row, showsLinks: Bindable(ui).showsLinks).environment(\.linkSession, row.session)
             } else {
                 ContentUnavailableView("No row selected", systemImage: "sidebar.right",
                                        description: Text("Click a line to see it here."))

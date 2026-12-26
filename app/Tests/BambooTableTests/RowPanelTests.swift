@@ -167,7 +167,7 @@ private struct UsersMaria: MariaService {
     let theme = Theme(dark: true, accentHex: nil)
     let host = NSHostingView(rootView: RowPanel(row: ShownRow(
         owner: UUID(), fields: fields,
-        backlinks: [Backlink(table: "logs", column: "mailId", key: "id")], follow: { _, _ in }))
+        backlinks: [Backlink(table: "logs", column: "mailId", key: "id")], follow: { _, _ in }), showsLinks: .constant(true))
         .frame(width: 290, height: 560).background(Color(theme.background))
         .environment(\.linkSession, session).environment(\.rowContext, RowContext(hints: hints)).environment(\.theme, theme)
         .foregroundStyle(Color(theme.text), Color(theme.dim)).environment(\.colorScheme, .dark))
@@ -287,7 +287,7 @@ private struct UsersMaria: MariaService {
     defer { (ui.showsLeft, ui.showsRight) = kept }
     (ui.showsLeft, ui.showsRight) = (true, true)
     let host = NSHostingView(rootView: MainView().environment(model).environment(ui).environment(\.colorScheme, .dark))
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = host
     func wait() async throws {
@@ -309,7 +309,25 @@ private struct UsersMaria: MariaService {
         host.cacheDisplay(in: host.bounds, to: bitmap)
         try bitmap.representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: "clicked.png"))
     }
-    #expect(text.contains("Linked items"), "\(text)")
+    #expect(text.contains("Linked items") && !text.contains("ana@"), "\(text)")
+    #expect(ui.row?.links.count == 1)
+    // Opened, the links stand beside the fields, which stay.
+    let keptLinks = ui.showsLinks
+    defer { ui.showsLinks = keptLinks }
+    ui.showsLinks = true
+    var both = ""
+    for _ in 0..<10 where !both.contains("ana@") {
+        try await wait()
+        both = try drawnText(in: host).joined(separator: "\n")
+    }
+    #expect(both.contains("ana@") && both.contains("metadata"), "\(both)")
+    if let folder = ProcessInfo.processInfo.environment["BAMBOO_PICTURES"] {
+        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        try bitmap.representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: "links.png"))
+    }
+    ui.showsLinks = false
+    try await wait()
     // A click on the same line brings its details back from Claude; a query has no line, so it goes to Claude.
     ui.showsClaude = true
     table.coordinator?.clicked()

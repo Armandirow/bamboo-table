@@ -19,17 +19,49 @@ extension EnvironmentValues {
     @Entry var linkPath = ""
 }
 
-/// The fields of a row, then what it is linked to.
+/// The fields of a row, with a button that opens what it is linked to beside them.
 struct RowPanel: View {
     let row: ShownRow
+    @Binding var showsLinks: Bool
+    @Environment(\.theme) private var theme
+    /// The width of the fields, and the least that has room for both.
+    static let fieldsWidth: CGFloat = 340
+    private static let bothWidth: CGFloat = 540
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                RowFieldList(fields: row.fields, showsLinks: false)
-                BambooRule()
-                Text("Linked items").fontWeight(.semibold)
-                LinkedItems(fields: row.fields, backlinks: row.backlinks, follow: row.follow, openBacklink: row.openBacklink)
+        VStack(alignment: .leading, spacing: 8) {
+            Button { showsLinks.toggle() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: showsLinks ? "chevron.right" : "chevron.left").font(.caption)
+                    Text("Linked items")
+                    Text("\(row.links.count)")
+                        .font(.caption.bold())
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 1)
+                        .foregroundStyle(Color(row.links.count > 0 ? theme.onAccent : theme.text))
+                        .background(Color(row.links.count > 0 ? theme.accent : theme.line), in: .capsule)
+                }
+            }
+            .buttonStyle(.bambooPlain)
+            .help(showsLinks ? "Hide the linked items" : "Show the linked items")
+            .accessibilityLabel("Linked items, \(row.links.count)")
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            GeometryReader { space in
+                let fitsBoth = space.size.width >= Self.bothWidth
+                HStack(spacing: 10) {
+                    if showsLinks {
+                        ScrollView {
+                            LinkedItems(links: row.links, database: row.fields.first?.database, follow: row.follow,
+                                        openBacklink: row.openBacklink)
+                        }
+                        if fitsBoth { BambooRule(vertical: true) }
+                    }
+                    // In a small window the links take the place of the fields.
+                    if !showsLinks || fitsBoth {
+                        ScrollView { RowFieldList(fields: row.fields, showsLinks: false) }
+                            .frame(maxWidth: showsLinks ? space.size.width / 2 : .infinity)
+                    }
+                }
             }
         }
         .padding(.horizontal, 10)
@@ -37,47 +69,68 @@ struct RowPanel: View {
     }
 }
 
+/// The links of a row's table.
+struct RowLinks {
+    /// Those its columns hold. The value is nil where this row has none.
+    let to: [(field: RowField, link: ColumnLink, value: String?)]
+    /// Those from other tables, with the value they look for.
+    let from: [(link: Backlink, value: String)]
+    var count: Int { to.count + from.count }
+}
+
+extension ShownRow {
+    var links: RowLinks {
+        RowLinks(to: fields.compactMap { field in
+            guard let link = field.link, link.connectionID != nil || follow != nil else { return nil }
+            return (field, link, field.text)
+        }, from: backlinks.compactMap { link in
+            fields.first { $0.column.lowercased() == link.key.lowercased() }?.text.map { (link: link, value: $0) }
+        })
+    }
+}
+
 /// The rows this one links to, then those that link to it. Each is read as it comes into view.
 struct LinkedItems: View {
-    let fields: [RowField]
-    let backlinks: [Backlink]
+    let links: RowLinks
+    let database: String?
     var follow: (@MainActor (RowField, ColumnLink) -> Void)?
     var openBacklink: @MainActor (Backlink, String) -> Void
     @Environment(\.rowContext) private var context
 
     var body: some View {
-        let linked = fields.compactMap { field -> (field: RowField, link: ColumnLink, value: String)? in
-            guard let link = field.link, let text = field.text, link.connectionID != nil || follow != nil else { return nil }
-            return (field, link, text)
-        }
-        let known = backlinks.compactMap { link in
-            fields.first { $0.column.lowercased() == link.key.lowercased() }?.text.map { (link: link, value: $0) }
-        }
         LazyVStack(alignment: .leading, spacing: 10) {
-            ForEach(linked, id: \.field.id) { item in
-                LinkPreview(title: item.link.table, detail: "\(item.field.column) \(item.value)", database: item.field.database,
-                            table: item.link.table, column: item.link.key, value: item.value, limit: 1, startsOpen: true,
-                            readsHere: item.link.connectionID == nil, follow: follow) {
-                    if let id = item.link.connectionID {
-                        context.openRows(id, item.link, item.value)
-                    } else {
-                        follow?(item.field, item.link)
+            ForEach(links.to, id: \.field.id) { item in
+                if let value = item.value {
+                    LinkPreview(title: item.link.table, detail: "\(item.field.column) \(value)", database: item.field.database,
+                                table: item.link.table, column: item.link.key, value: value, limit: 1, startsOpen: true,
+                                readsHere: item.link.connectionID == nil, follow: follow) {
+                        if let id = item.link.connectionID {
+                            context.openRows(id, item.link, value)
+                        } else {
+                            follow?(item.field, item.link)
+                        }
                     }
+                    // Two columns can lead to the same table.
+                    .environment(\.linkPath, "/\(item.field.column)")
+                } else {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.link.table)
+                        Text("\(item.field.column) is empty in this row").font(.caption)
+                    }
+                    .foregroundStyle(.secondary)
                 }
-                // Two columns can lead to the same table.
-                .environment(\.linkPath, "/\(item.field.column)")
             }
-            if !known.isEmpty {
-                Text("Linked from").font(.caption.bold()).foregroundStyle(.secondary).padding(.top, linked.isEmpty ? 0 : 6)
-                ForEach(known, id: \.link) { item in
-                    LinkPreview(title: item.link.table, detail: item.link.column, database: fields.first?.database,
+            if !links.from.isEmpty {
+                Text("Linked from").font(.caption.bold()).foregroundStyle(.secondary).padding(.top, links.to.isEmpty ? 0 : 6)
+                ForEach(links.from, id: \.link) { item in
+                    LinkPreview(title: item.link.table, detail: item.link.column, database: database,
                                 table: item.link.table, column: item.link.column, value: item.value, limit: 5,
                                 startsOpen: true, follow: follow) { openBacklink(item.link, item.value) }
                         .environment(\.linkPath, "from/\(item.link.column)")
                 }
             }
-            if linked.isEmpty, known.isEmpty {
-                Text("Nothing is linked to this row. Links are set on the Data page of the connection.")
+            if links.count == 0 {
+                Text("Nothing is linked to this table. Links are set on the Data page of the connection.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
